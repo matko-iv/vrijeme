@@ -1,20 +1,23 @@
 """Generator PDF izvještaja za dugoročne najave (docs/*.pdf).
 
-Format prati postojeći dokument docs/14_V_MMXXVI.pdf: A4, zaglavlje sa
+build(): format prati postojeći dokument docs/14_V_MMXXVI.pdf: A4, zaglavlje sa
 paginacijom, tijelo u serifnom pismu, numerisane tabele sa potpisom.
+
+build_plain(): jednostavan izgled bez zaglavlja i podnožja, sav tekst u
+Comic Sans MS (Windows), autor ispod naslova.
 """
 
 import os
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_JUSTIFY
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (BaseDocTemplate, Frame, KeepTogether, PageTemplate,
-                                Paragraph, Spacer, Table, TableStyle)
+                                Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle)
 
 import matplotlib
 
@@ -59,6 +62,58 @@ STYLES = {
     "src": ParagraphStyle("src", fontName="Body", fontSize=8.2, leading=11.6, textColor=INK,
                           alignment=TA_JUSTIFY, spaceAfter=2, leftIndent=10, bulletIndent=1),
 }
+
+TABLE_LOOK = [
+    ("BACKGROUND", (0, 0), (-1, 0), SHADE),
+    ("GRID", (0, 0), (-1, -1), 0.4, RULE),
+]
+
+COMIC_FILES = [
+    ("Comic", "comic.ttf"),
+    ("Comic-Bold", "comicbd.ttf"),
+    ("Comic-Italic", "comici.ttf"),
+    ("Comic-BoldItalic", "comicz.ttf"),
+]
+
+
+def _register_comic():
+    if "Comic" in pdfmetrics.getRegisteredFontNames():
+        return
+    font_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for name, filename in COMIC_FILES:
+        pdfmetrics.registerFont(TTFont(name, os.path.join(font_dir, filename)))
+    pdfmetrics.registerFontFamily("Comic", normal="Comic", bold="Comic-Bold",
+                                  italic="Comic-Italic", boldItalic="Comic-BoldItalic")
+
+
+PLAIN_STYLES = {
+    "title": ParagraphStyle("p-title", fontName="Comic-Bold", fontSize=18, leading=23,
+                            alignment=TA_CENTER, spaceAfter=6),
+    "subtitle": ParagraphStyle("p-subtitle", fontName="Comic", fontSize=11.5, leading=15.5,
+                               alignment=TA_CENTER, spaceAfter=8),
+    "author": ParagraphStyle("p-author", fontName="Comic", fontSize=11.5, leading=15.5,
+                             alignment=TA_CENTER, spaceAfter=18),
+    "meta": ParagraphStyle("p-meta", fontName="Comic", fontSize=9.5, leading=13.5,
+                           spaceAfter=10),
+    "h2": ParagraphStyle("p-h2", fontName="Comic-Bold", fontSize=13.5, leading=18,
+                         spaceBefore=14, spaceAfter=5),
+    "h3": ParagraphStyle("p-h3", fontName="Comic-Bold", fontSize=11, leading=15,
+                         spaceBefore=9, spaceAfter=3),
+    "p": ParagraphStyle("p-p", fontName="Comic", fontSize=10.5, leading=15, spaceAfter=7),
+    "li": ParagraphStyle("p-li", fontName="Comic", fontSize=10.5, leading=15, spaceAfter=3,
+                         leftIndent=12, bulletIndent=2, bulletFontName="Comic"),
+    "caption": ParagraphStyle("p-caption", fontName="Comic", fontSize=9, leading=12.5,
+                              spaceBefore=4, spaceAfter=10),
+    "cell": ParagraphStyle("p-cell", fontName="Comic", fontSize=8.8, leading=11.5),
+    "cellhead": ParagraphStyle("p-cellhead", fontName="Comic-Bold", fontSize=8.8, leading=11.5),
+    "src": ParagraphStyle("p-src", fontName="Comic", fontSize=9.5, leading=13.5, spaceAfter=3,
+                          leftIndent=12, bulletIndent=2, bulletFontName="Comic"),
+}
+
+PLAIN_TABLE_LOOK = [
+    ("GRID", (0, 0), (-1, -1), 0.5, colors.black),
+    ("FONTNAME", (0, 0), (-1, -1), "Comic"),
+]
 
 
 def H2(text):
@@ -109,46 +164,44 @@ class _Doc(BaseDocTemplate):
         canvas.restoreState()
 
 
-def _build_table(caption, header, rows, widths, avail):
-    cells = [[Paragraph(c, STYLES["cellhead"]) for c in header]]
-    cells += [[Paragraph(str(c), STYLES["cell"]) for c in row] for row in rows]
+def _build_table(caption, header, rows, widths, avail, st=STYLES, look=TABLE_LOOK):
+    cells = [[Paragraph(c, st["cellhead"]) for c in header]]
+    cells += [[Paragraph(str(c), st["cell"]) for c in row] for row in rows]
     if widths:
         total = float(sum(widths))
         col_widths = [avail * w / total for w in widths]
     else:
         col_widths = [avail / len(header)] * len(header)
     table = Table(cells, colWidths=col_widths, repeatRows=1, hAlign="LEFT")
-    table.setStyle(TableStyle([
-        ("BACKGROUND", (0, 0), (-1, 0), SHADE),
-        ("GRID", (0, 0), (-1, -1), 0.4, RULE),
+    table.setStyle(TableStyle(look + [
         ("VALIGN", (0, 0), (-1, -1), "TOP"),
         ("LEFTPADDING", (0, 0), (-1, -1), 4),
         ("RIGHTPADDING", (0, 0), (-1, -1), 4),
         ("TOPPADDING", (0, 0), (-1, -1), 3),
         ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
     ]))
-    return [table, Paragraph(caption, STYLES["caption"])]
+    return [table, Paragraph(caption, st["caption"])]
 
 
-def _story(title, subtitle, meta, blocks, avail):
-    story = [
-        Paragraph(title, STYLES["title"]),
-        Paragraph(subtitle, STYLES["subtitle"]),
-        Paragraph(meta, STYLES["meta"]),
-    ]
+def _story(title, subtitle, meta, blocks, avail, st=STYLES, look=TABLE_LOOK, author=None,
+           bullet="—", src_bullet="·"):
+    story = [Paragraph(title, st["title"]), Paragraph(subtitle, st["subtitle"])]
+    if author:
+        story.append(Paragraph(author, st["author"]))
+    story.append(Paragraph(meta, st["meta"]))
     for kind, payload in blocks:
         if kind in ("h2", "h3", "p"):
-            story.append(Paragraph(payload, STYLES[kind]))
+            story.append(Paragraph(payload, st[kind]))
         elif kind == "bullets":
             for item in payload:
-                story.append(Paragraph(item, STYLES["li"], bulletText="—"))
+                story.append(Paragraph(item, st["li"], bulletText=bullet))
             story.append(Spacer(1, 4))
         elif kind == "sources":
             for item in payload:
-                story.append(Paragraph(item, STYLES["src"], bulletText="·"))
+                story.append(Paragraph(item, st["src"], bulletText=src_bullet))
         elif kind == "table":
             caption, header, rows, widths = payload
-            flow = _build_table(caption, header, rows, widths, avail)
+            flow = _build_table(caption, header, rows, widths, avail, st, look)
             if len(rows) <= 6:
                 story.append(KeepTogether(flow))
             else:
@@ -167,4 +220,15 @@ def build(path, running_head, title, subtitle, meta, blocks):
     doc = _Doc(path, running_head)
     doc.total_pages = total
     doc.build(_story(title, subtitle, meta, blocks, doc.width))
+    return path
+
+
+def build_plain(path, title, subtitle, author, meta, blocks):
+    """Gradi PDF bez zaglavlja i podnožja, sav tekst u Comic Sans MS (ugrađen u PDF)."""
+    _register_comic()
+    doc = SimpleDocTemplate(path, pagesize=A4, leftMargin=25 * mm, rightMargin=25 * mm,
+                            topMargin=25 * mm, bottomMargin=25 * mm, title=title,
+                            author=author, initialFontName="Comic")
+    doc.build(_story(title, subtitle, meta, blocks, doc.width, PLAIN_STYLES, PLAIN_TABLE_LOOK,
+                     author=author, bullet="-", src_bullet="-"))
     return path

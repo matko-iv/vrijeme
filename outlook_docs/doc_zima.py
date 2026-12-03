@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """Sezonski dokument: zima 2026/2027, Budva i crnogorsko primorje."""
 
-from docgen import BULLETS, H2, H3, P, SOURCES, TABLE, build
+from docgen import BULLETS, H2, H3, P, SOURCES, TABLE, build_plain
 
-RUNNING = "Sezonski dokument — zima 2026/2027, Budva i primorje"
+AUTHOR = "Matija Ivanović"
 
 TITLE = "Zima 2026/2027 nad Budvom i crnogorskim primorjem"
 SUBTITLE = ("Sezonska procjena temperature, padavina, mora i rizika, uz vrlo jak El Niño "
@@ -352,5 +352,5 @@ if __name__ == "__main__":
     import os
     out = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                        "docs", "20_VIII_MMXXVI_zima.pdf")
-    build(out, RUNNING, TITLE, SUBTITLE, META, BLOCKS)
+    build_plain(out, TITLE, SUBTITLE, AUTHOR, META, BLOCKS)
     print(out)
