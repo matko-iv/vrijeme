@@ -358,8 +358,8 @@
 	<p>Oblačnost jedina nije napredovala. Vjetar i udari su bolji u odnosu na najbolji pojedinačni model, ali u odnosu na prosjek modela dobitak je isti kao u v6.</p>
 	<p>Kiša se sada računa drugačije. Satna kiša je porast dnevnog brojača kišomjera, a ne prosjek petominutne jačine, koji je ukupnu kišu precjenjivao za oko 27%. Satna odluka o kiši je otprilike ista kao ranije, sa indeksom uspjeha oko 0,48. Pomak je kod početka kiše: tipična greška je sat umjesto dva, unutar sata pogodi 53% početaka umjesto 49%, a lažnih najava je 8% umjesto 10%. Šansa za kišu za sutra i prekosutra kalibriše se iznova pri svakom treningu.</p>
 	<p>Probao sam i da klasifikatoru dam podatke iz viših slojeva atmosfere: CAPE, CIN, pljuskove, vjetar, vlagu i temperaturu na 850, 700 i 500 hPa, iz GFS-a i iz više modela. Brier je bio malo bolji, ali je najava početka kiše bila lošija, pa ostaje stari skup ulaza.</p>
-	<h3 id="model-v7-uzivo">Dopuna 21. novembra: v7 u prvih devet dana</h3>
-	<p>Od 12. do 21. novembra objavljena je 31 prognoza. Poredio sam ih sa stanicom IBUDVA5, za prvih 24 sata. „Modeli" je prosjek deset modela prije korekcije.</p>
+	<h3 id="model-v7-uzivo">Dopuna 3. decembra: v7 u prve tri sedmice</h3>
+	<p>Od 12. novembra do 3. decembra objavljene su 62 prognoze. Poredio sam ih sa stanicom IBUDVA5, za prvih 24 sata. „Modeli" je prosjek deset modela prije korekcije.</p>
 	<div class="table-wrap">
 	<table>
 		<thead>
@@ -367,16 +367,17 @@
 		</thead>
 		<tbody>
 			<tr><td>Temperatura</td><td>0,75 °C</td><td>0,80 °C</td></tr>
-			<tr><td>Vjetar</td><td>0,45 m/s</td><td>1,82 m/s</td></tr>
-			<tr><td>Udari vjetra</td><td>0,92 m/s</td><td>4,76 m/s</td></tr>
-			<tr><td>Pritisak</td><td>0,44 hPa</td><td>1,01 hPa</td></tr>
-			<tr><td>Vlažnost</td><td>3,6%</td><td>6,2%</td></tr>
-			<tr><td>Kiša (indeks uspjeha, veće je bolje)</td><td>0,38</td><td>0,23</td></tr>
+			<tr><td>Vjetar</td><td>0,47 m/s</td><td>1,80 m/s</td></tr>
+			<tr><td>Udari vjetra</td><td>0,89 m/s</td><td>4,30 m/s</td></tr>
+			<tr><td>Pritisak</td><td>0,40 hPa</td><td>0,99 hPa</td></tr>
+			<tr><td>Vlažnost</td><td>3,8%</td><td>6,4%</td></tr>
+			<tr><td>Kiša (indeks uspjeha, veće je bolje)</td><td>0,43</td><td>0,33</td></tr>
 		</tbody>
 	</table>
 	</div>
-	<p>Od 34 kišna sata, 63% je bilo najavljeno, a polovina najavljenih kišnih sati ostala je suva. Drugi dan (24–47 h) ima nešto veće greške, a temperatura je tada na nivou modela (0,89 prema 0,87 °C).</p>
-	<p>Vjetar, udari i pritisak imaju veću grešku nego na testu pri treniranju (0,28 m/s, 0,54 m/s i 0,23 hPa). Devet dana je kratak period, pa je to zasad samo signal.</p>
+	<p>Senzor temperature i vlažnosti na stanici ne radi od 21. novembra. Te dvije veličine zato pokrivaju samo prvih devet dana.</p>
+	<p>Od 80 kišnih sati, 65% je bilo najavljeno. Od najavljenih kišnih sati, 43% je ostalo suvo. Drugi dan (24–47 h) ima nešto veće greške. Temperatura je tada na nivou modela (0,90 prema 0,88 °C).</p>
+	<p>Vjetar, udari i pritisak i dalje imaju veću grešku nego na testu pri treniranju (0,28 m/s, 0,54 m/s i 0,23 hPa).</p>
 	<h3>O otvaranju koda</h3>
 	<p>Repozitorijum je već neko vrijeme javan, što sam tretirao kao isto što i otvoreni kod. Nije. Nema licence, a pod podrazumijevanim autorskim pravom to znači da niko ne smije legalno koristiti, mijenjati ni redistribuirati ništa od toga. Svi mogu da čitaju, a niko ne može da gradi, što je blizu najgoreg od oba aranžmana.</p>
 	<p>Namjeravam to da ispravim, i razlog je direktno vezan za sve gore. Ova evaluacija je bila moguća zato što su izlazi arhivirani i uporedivi. Jedna stanica u Budvi je uzorak od jedan. Zanimljivo pitanje nije da li ovaj pipeline radi ovdje, nego da li obrazac važi šire: da li korekcija grubog globalnog modela donosi velik dobitak na sistematskim veličinama i gubi na konvektivnim padavinama i na drugim priobalnim lokacijama slične geografije. Na to ne mogu odgovoriti sam, niti moram.</p>

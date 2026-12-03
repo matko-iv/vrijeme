@@ -1,148 +1,154 @@
 {
  "model": "v7",
  "issued_from": "2026-11-12 22:09:00",
- "issued_to": "2026-11-21 10:51:51",
- "forecasts": 31,
- "station_data_end": "2026-11-21 12:00:00",
+ "issued_to": "2026-12-03 09:40:24",
+ "forecasts": 62,
+ "station_data_end": "2026-12-03 11:00:00",
  "scores": {
   "0-23h": {
    "temperature_2m": {
-    "hours": 196,
-    "mae": 0.748,
-    "bias": 0.099,
-    "raw_mae": 0.803,
-    "gain_pct": 6.9
+    "hours": 202,
+    "mae": 0.752,
+    "bias": 0.119,
+    "raw_mae": 0.802,
+    "gain_pct": 6.3
    },
    "dew_point_2m": {
-    "hours": 196,
-    "mae": 0.543,
-    "bias": -0.045,
-    "raw_mae": 0.884,
-    "gain_pct": 38.6
+    "hours": 202,
+    "mae": 0.603,
+    "bias": -0.088,
+    "raw_mae": 0.961,
+    "gain_pct": 37.2
    },
    "relative_humidity_2m": {
-    "hours": 196,
-    "mae": 3.645,
-    "bias": -0.803,
-    "raw_mae": 6.213,
-    "gain_pct": 41.3
+    "hours": 202,
+    "mae": 3.78,
+    "bias": -0.953,
+    "raw_mae": 6.41,
+    "gain_pct": 41.0
    },
    "wind_speed_10m": {
-    "hours": 207,
-    "mae": 0.452,
-    "bias": 0.13,
-    "raw_mae": 1.822,
-    "gain_pct": 75.2
+    "hours": 494,
+    "mae": 0.467,
+    "bias": 0.051,
+    "raw_mae": 1.803,
+    "gain_pct": 74.1
    },
    "wind_gusts_10m": {
-    "hours": 207,
-    "mae": 0.923,
-    "bias": 0.274,
-    "raw_mae": 4.756,
-    "gain_pct": 80.6
+    "hours": 494,
+    "mae": 0.886,
+    "bias": 0.088,
+    "raw_mae": 4.303,
+    "gain_pct": 79.4
    },
    "pressure_msl": {
-    "hours": 207,
-    "mae": 0.435,
-    "bias": 0.091,
-    "raw_mae": 1.006,
-    "gain_pct": 56.8
+    "hours": 494,
+    "mae": 0.401,
+    "bias": 0.077,
+    "raw_mae": 0.989,
+    "gain_pct": 59.5
    },
    "shortwave_radiation": {
-    "hours": 207,
-    "mae": 15.936,
-    "bias": -4.03,
-    "raw_mae": 22.755,
-    "gain_pct": 30.0
+    "hours": 494,
+    "mae": 12.457,
+    "bias": -5.446,
+    "raw_mae": 24.984,
+    "gain_pct": 50.1
    },
    "rain": {
-    "hours": 207,
-    "rain_hours": 34,
-    "csi": 0.382,
-    "pod": 0.632,
-    "far": 0.51,
+    "hours": 494,
+    "rain_hours": 80,
+    "csi": 0.435,
+    "pod": 0.648,
+    "far": 0.43,
     "raw": {
-     "csi": 0.23,
-     "pod": 0.887,
-     "far": 0.763
+     "csi": 0.328,
+     "pod": 0.859,
+     "far": 0.654
     },
-    "pop_brier": 0.1034
+    "pop_brier": 0.0864
    }
   },
   "24-47h": {
    "temperature_2m": {
-    "hours": 172,
-    "mae": 0.887,
-    "bias": 0.133,
-    "raw_mae": 0.87,
-    "gain_pct": -2.0
+    "hours": 178,
+    "mae": 0.897,
+    "bias": 0.163,
+    "raw_mae": 0.875,
+    "gain_pct": -2.5
    },
    "dew_point_2m": {
-    "hours": 172,
-    "mae": 0.652,
-    "bias": -0.004,
-    "raw_mae": 0.987,
-    "gain_pct": 33.9
+    "hours": 178,
+    "mae": 0.709,
+    "bias": -0.045,
+    "raw_mae": 1.069,
+    "gain_pct": 33.6
    },
    "relative_humidity_2m": {
-    "hours": 172,
-    "mae": 4.128,
-    "bias": -0.959,
-    "raw_mae": 6.663,
-    "gain_pct": 38.0
+    "hours": 178,
+    "mae": 4.272,
+    "bias": -1.12,
+    "raw_mae": 6.884,
+    "gain_pct": 37.9
    },
    "wind_speed_10m": {
-    "hours": 183,
-    "mae": 0.507,
-    "bias": 0.155,
-    "raw_mae": 1.647,
-    "gain_pct": 69.2
+    "hours": 470,
+    "mae": 0.501,
+    "bias": 0.052,
+    "raw_mae": 1.729,
+    "gain_pct": 71.0
    },
    "wind_gusts_10m": {
-    "hours": 183,
-    "mae": 0.97,
-    "bias": 0.261,
-    "raw_mae": 4.117,
-    "gain_pct": 76.4
+    "hours": 470,
+    "mae": 0.939,
+    "bias": 0.079,
+    "raw_mae": 4.005,
+    "gain_pct": 76.6
    },
    "pressure_msl": {
-    "hours": 183,
-    "mae": 0.655,
-    "bias": 0.214,
-    "raw_mae": 1.193,
-    "gain_pct": 45.1
+    "hours": 470,
+    "mae": 0.55,
+    "bias": 0.061,
+    "raw_mae": 1.026,
+    "gain_pct": 46.4
    },
    "shortwave_radiation": {
-    "hours": 183,
-    "mae": 18.429,
-    "bias": -2.334,
-    "raw_mae": 26.109,
-    "gain_pct": 29.4
+    "hours": 470,
+    "mae": 13.176,
+    "bias": -4.245,
+    "raw_mae": 27.447,
+    "gain_pct": 52.0
    },
    "rain": {
-    "hours": 183,
-    "rain_hours": 33,
-    "csi": 0.351,
-    "pod": 0.525,
-    "far": 0.486,
+    "hours": 470,
+    "rain_hours": 79,
+    "csi": 0.434,
+    "pod": 0.593,
+    "far": 0.382,
     "raw": {
-     "csi": 0.266,
-     "pod": 0.864,
-     "far": 0.722
+     "csi": 0.361,
+     "pod": 0.846,
+     "far": 0.613
     },
-    "pop_brier": 0.1143
+    "pop_brier": 0.0895
    }
   }
  },
  "mae_by_month_0_23h": {
   "2026-11": {
-   "temperature_2m": 0.748,
-   "dew_point_2m": 0.543,
-   "relative_humidity_2m": 3.645,
-   "wind_speed_10m": 0.452,
-   "wind_gusts_10m": 0.923,
-   "pressure_msl": 0.435,
-   "shortwave_radiation": 15.936
+   "temperature_2m": 0.752,
+   "dew_point_2m": 0.603,
+   "relative_humidity_2m": 3.78,
+   "wind_speed_10m": 0.481,
+   "wind_gusts_10m": 0.935,
+   "pressure_msl": 0.412,
+   "shortwave_radiation": 13.262
+  },
+  "2026-12": {
+   "wind_speed_10m": 0.369,
+   "wind_gusts_10m": 0.535,
+   "pressure_msl": 0.317,
+   "shortwave_radiation": 6.637
   }
  },
  "test_mae": {
