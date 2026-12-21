@@ -1,7 +1,10 @@
 """Deterministic regression tests for forecast math and train/live parity."""
 
+import json
 import os
+import tempfile
 import unittest
+import warnings
 
 os.environ['FC_DEVICE'] = 'cpu'
 
@@ -1004,6 +1007,126 @@ class PipelineUpgradeTests(unittest.TestCase):
         self.assertTrue(pd.isna(df['wind_dir'].iloc[1]))
         self.assertAlmostEqual(df['precip_accum_mm'].iloc[0], 0.25)
         self.assertEqual(df['datetime'].iloc[0], '2026-08-17 00:04:00')
+
+    def test_convex_mae_weights_finds_optimal_mix(self):
+        y = np.array([10.0, 20.0, 30.0, 40.0, 50.0])
+        p1 = y + 2.0
+        p2 = y - 2.0
+        p3 = y + 10.0
+        w = fc._convex_mae_weights([p1, p2, p3], y)
+        self.assertAlmostEqual(float(np.sum(w)), 1.0, places=5)
+        self.assertTrue(np.all(w >= -1e-9))
+        pred = w[0] * p1 + w[1] * p2 + w[2] * p3
+        self.assertLess(np.mean(np.abs(y - pred)), 0.05)
+
+    def test_make_val_split_timestamp_grouped_embargo(self):
+        # Simulate lead-stacked duplicate timestamps
+        base_times = pd.date_range('2025-01-01', periods=200, freq='h')
+        times = pd.concat([pd.Series(base_times), pd.Series(base_times)], ignore_index=True).sort_values().reset_index(drop=True)
+        X = pd.DataFrame({'a': np.arange(len(times), dtype=float)})
+        y = pd.Series(np.arange(len(times), dtype=float))
+        X_tr, y_tr, X_va, y_va = fc._make_val_split(X, y, val_frac=0.10, datetimes=times, embargo_hours=24)
+        tr_times = set(times.iloc[X_tr.index])
+        va_times = set(times.iloc[X_va.index])
+        self.assertTrue(tr_times.isdisjoint(va_times))
+        self.assertGreaterEqual(min(va_times) - max(tr_times), pd.Timedelta(hours=24))
+
+    def test_engineer_features_never_duplicates_columns(self):
+        n = 48
+        frame = pd.DataFrame({'datetime': pd.date_range('2026-06-01', periods=n, freq='h'),
+                              'lead_time': 3})
+        for i, m in enumerate(fc.MODELS[:4]):
+            frame[f'{m}_temperature_2m_model'] = 20.0 + i
+            frame[f'{m}_wind_speed_10m_model'] = 3.0
+            frame[f'{m}_wind_gusts_10m_model'] = 6.0
+            frame[f'{m}_wind_direction_10m_model'] = 45.0
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore', pd.errors.PerformanceWarning)
+            once = fc.engineer_features(frame)
+            twice = fc.engineer_features(once)
+        self.assertFalse(once.columns.duplicated().any())
+        self.assertFalse(twice.columns.duplicated().any())
+        np.testing.assert_allclose(twice['gust_factor_ens_mean'], 2.0)
+
+    def test_rain_bundle_warns_when_lgb_file_is_missing(self):
+        import contextlib
+        import io
+        from unittest import mock
+        meta = {'feature_version': fc.RAIN_OCC_FEATURE_VERSION, 'feature_set': 'v2',
+                'lgb_weight': 0.5, 'tau': 0.3, 'features': ['a'], 'models': []}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_path = os.path.join(tmp, 'meta.json')
+            clf_path = os.path.join(tmp, 'clf.json')
+            amount_path = os.path.join(tmp, 'amount.json')
+            with open(meta_path, 'w', encoding='utf-8') as f:
+                json.dump(meta, f)
+            for path in (clf_path, amount_path):
+                open(path, 'w').close()
+            with mock.patch.multiple(
+                    fc, RAIN_OCC_META_PATH=meta_path, RAIN_OCC_CLF_PATH=clf_path,
+                    RAIN_OCC_AMOUNT_PATH=amount_path,
+                    RAIN_OCC_LGB_PATH=os.path.join(tmp, 'missing.txt'),
+                    _new_xgb_classifier=mock.Mock(), _new_xgb_regressor=mock.Mock(),
+                    _restore_xgb_device=mock.Mock()), contextlib.redirect_stdout(out):
+                bundle = fc.load_rain_occurrence_bundle()
+        self.assertIsNotNone(bundle, out.getvalue())
+        self.assertIsNone(bundle['lgb_clf'])
+        self.assertIn('missing.txt', out.getvalue())
+
+    def test_predict_nonprecip_bundle_multi_stacked_and_blend(self):
+        class _Const:
+            def __init__(self, v): self.v = float(v)
+            def predict(self, X): return np.full(len(X), self.v)
+        X = pd.DataFrame({'f': [1.0, 2.0, 3.0]})
+        frame = pd.DataFrame({'ens': [10.0, 10.0, 10.0]})
+        bundle = {
+            'method': 'multi_stacked',
+            'direct_model': _Const(12.0),
+            'resid_model': _Const(1.0),       # ens + 1 = 11
+            'mse_model': _Const(14.0),
+            'lgb_direct_model': _Const(16.0),
+            'lgb_resid_model': _Const(-2.0),  # ens - 2 = 8
+            'multi_weights': [0.2, 0.2, 0.2, 0.2, 0.2],
+        }
+        got = fc._predict_nonprecip_bundle(bundle, X, frame, 'ens')
+        np.testing.assert_allclose(got, [12.2, 12.2, 12.2])
+        bundle['method'] = 'multi_blend'
+        bundle['blend_alpha'] = 0.5
+        got_b = fc._predict_nonprecip_bundle(bundle, X, frame, 'ens')
+        np.testing.assert_allclose(got_b, [11.1, 11.1, 11.1])
+
+    def test_predict_rain_occurrence_blends_lgb(self):
+        class _Prob:
+            def __init__(self, p): self.p = float(p)
+            def predict_proba(self, X):
+                return np.column_stack([np.full(len(X), 1 - self.p), np.full(len(X), self.p)])
+        class _LgbBooster:
+            def __init__(self, p): self.p = float(p)
+            def predict(self, X): return np.full(len(X), self.p)
+        class _Amt:
+            def predict(self, X): return np.full(len(X), 1.5)
+        frame = pd.DataFrame({'datetime': pd.date_range('2026-06-01', periods=4, freq='h')})
+        for m in fc.MODELS[:4]:
+            frame[f'{m}_precipitation_model'] = 0.5
+        feats = fc.rain_occurrence_features(frame, models=fc.MODELS[:4], feature_set='v2')
+        bundle = {
+            'clf': _Prob(0.2),
+            'lgb_clf': _LgbBooster(0.6),
+            'amount_model': _Amt(),
+            'meta': {
+                'feature_set': 'v2',
+                'models': list(fc.MODELS[:4]),
+                'features': list(feats.columns),
+                'tau': 0.35,
+                'lgb_weight': 0.5,
+                'min_models': 3,
+                'max_lead_h': 72.0,
+            },
+        }
+        out = fc.predict_rain_occurrence(frame, bundle, np.array([1.0, 2.0, 3.0, 4.0]))
+        np.testing.assert_allclose(out['proba'], [0.4, 0.4, 0.4, 0.4])
+        self.assertTrue(np.all(out['rain']))
 
 
 if __name__ == '__main__':

@@ -462,7 +462,9 @@ def _restore_xgb_device(model):
 
 def _new_catboost_regressor(**params):
     """Create a CatBoost regressor on the selected training device."""
-    return cb.CatBoostRegressor(**{**params, **CATBOOST_DEVICE_PARAMS})
+    return cb.CatBoostRegressor(
+        **{**params, **CATBOOST_DEVICE_PARAMS, 'allow_writing_files': False}
+    )
 
 
 def _new_catboost_cpu_regressor(**params):
@@ -2636,22 +2638,24 @@ def _engineer_features_rows(df):
             out[f'{param}_bias_x_hour_cos'] = mean_bias * out['hour_cos']
 
     # Extra ensemble statistics to enrich the feature representation.
+    # Batch into dicts and concat once to avoid DataFrame fragmentation and memory churn.
+    _batch_cols = {}
     for param in ['temperature_2m', 'dew_point_2m', 'wind_speed_10m', 'pressure_msl',
                   'cloud_cover', 'relative_humidity_2m']:
         mcols = [f"{m}_{param}_model" for m in MODELS if f"{m}_{param}_model" in out.columns]
         if len(mcols) >= 4:
             vals = out[mcols].apply(pd.to_numeric, errors='coerce')
             # Kurtosis: measures tail heaviness of model distribution
-            out[f'{param}_ens_kurtosis'] = vals.kurtosis(axis=1)
+            _batch_cols[f'{param}_ens_kurtosis'] = vals.kurtosis(axis=1)
             # Coefficient of variation
             ens_mean_col = f'{param}_ens_mean'
             if ens_mean_col in out.columns:
-                out[f'{param}_ens_cv'] = out.get(f'{param}_ens_std', vals.std(axis=1)) / out[ens_mean_col].abs().clip(lower=0.01)
+                _batch_cols[f'{param}_ens_cv'] = out.get(f'{param}_ens_std', vals.std(axis=1)) / out[ens_mean_col].abs().clip(lower=0.01)
             # Ratio of range to IQR (measures outlier severity)
             iqr_col = f'{param}_ens_iqr'
             range_col = f'{param}_ens_range'
             if iqr_col in out.columns and range_col in out.columns:
-                out[f'{param}_range_iqr_ratio'] = out[range_col] / out[iqr_col].clip(lower=0.01)
+                _batch_cols[f'{param}_range_iqr_ratio'] = out[range_col] / out[iqr_col].clip(lower=0.01)
 
     # Lag-error features: error_lag_k = obs[t-k] - forecast[t-k]. Recent
     # error tends to persist, so these carry short-range correction.
@@ -2664,23 +2668,24 @@ def _engineer_features_rows(df):
             ens_vals = pd.to_numeric(out[ens_col], errors='coerce')
             error_series = obs_vals - ens_vals
             for lag in [1, 3, 6, 24]:
-                out[f'{param}_error_lag{lag}'] = error_series.shift(lag)
+                _batch_cols[f'{param}_error_lag{lag}'] = error_series.shift(lag)
             # Running mean of PAST errors (shift(1) excludes current timestep to prevent target leakage)
-            out[f'{param}_error_ma6'] = error_series.shift(1).rolling(6, min_periods=1).mean()
-            out[f'{param}_error_ma24'] = error_series.shift(1).rolling(24, min_periods=1).mean()
+            _batch_cols[f'{param}_error_ma6'] = error_series.shift(1).rolling(6, min_periods=1).mean()
+            _batch_cols[f'{param}_error_ma24'] = error_series.shift(1).rolling(24, min_periods=1).mean()
 
     # SST features: SST moderates coastal Budva temps; the land-sea
     # gradient drives sea breeze / onshore flow.
     if 'sst' in out.columns:
         sst = pd.to_numeric(out['sst'], errors='coerce')
-        out['sst_ma24'] = sst.rolling(24, min_periods=1).mean()
-        out['sst_tendency_24h'] = sst.diff(24)
+        _batch_cols['sst_ma24'] = sst.rolling(24, min_periods=1).mean()
+        _batch_cols['sst_tendency_24h'] = sst.diff(24)
         # Climatological SST anomaly (rough: SST - 30-day running mean)
-        out['sst_anomaly'] = sst - sst.rolling(720, min_periods=24).mean()
+        _batch_cols['sst_anomaly'] = sst - sst.rolling(720, min_periods=24).mean()
         # Land-sea temperature gradient — drives onshore/offshore flow
         if 'temperature_2m_ens_mean' in out.columns:
-            out['land_sea_gradient'] = pd.to_numeric(out['temperature_2m_ens_mean'], errors='coerce') - sst
-            out['land_sea_gradient_abs'] = out['land_sea_gradient'].abs()
+            _lsg = pd.to_numeric(out['temperature_2m_ens_mean'], errors='coerce') - sst
+            _batch_cols['land_sea_gradient'] = _lsg
+            _batch_cols['land_sea_gradient_abs'] = _lsg.abs()
 
     # Kalman-style bias tracking: EWMA of model error; Q (process noise)
     # and R (observation noise) control the filter gain.
@@ -2707,7 +2712,7 @@ def _engineer_features_rows(df):
                 K = P_pred / (P_pred + R)
                 x = x + K * (innovation[i] - x)
                 P = (1 - K) * P_pred
-        out[f'{param}_kalman_bias'] = kalman_bias
+        _batch_cols[f'{param}_kalman_bias'] = kalman_bias
 
     # Monograph-2 features (neighborhood, bura gradient, sea breeze,
     # NWP-proxy regimes). Computed identically at train and inference time
@@ -2719,23 +2724,25 @@ def _engineer_features_rows(df):
     # Budva itself is p12. "Upwind" = the western band (p05,p06,p10,p11,p15,p16)
     # — the dominant approach corridor for Adriatic rain bands.
     _NBR_UPWIND = ['p05', 'p06', 'p10', 'p11', 'p15', 'p16']
-    _nbr_fwet_cols, _nbr_max_cols = [], []
+    _nbr_fwet_list, _nbr_max_list = [], []
     for m in MODELS:
         mcols = [f'{m}_nbr_p{i:02d}' for i in range(25) if f'{m}_nbr_p{i:02d}' in out.columns]
         if len(mcols) < 20:
             continue
         nv = out[mcols].apply(pd.to_numeric, errors='coerce')
-        out[f'{m}_nbr_mean'] = nv.mean(axis=1)
-        out[f'{m}_nbr_max'] = nv.max(axis=1)
-        out[f'{m}_nbr_fwet'] = (nv >= 0.1).mean(axis=1)
+        _batch_cols[f'{m}_nbr_mean'] = nv.mean(axis=1)
+        _nmax = nv.max(axis=1)
+        _nfwet = (nv >= 0.1).mean(axis=1)
+        _batch_cols[f'{m}_nbr_max'] = _nmax
+        _batch_cols[f'{m}_nbr_fwet'] = _nfwet
         up = [f'{m}_nbr_{p}' for p in _NBR_UPWIND if f'{m}_nbr_{p}' in out.columns]
         if up:
-            out[f'{m}_nbr_upwind_mean'] = out[up].apply(pd.to_numeric, errors='coerce').mean(axis=1)
-        _nbr_fwet_cols.append(f'{m}_nbr_fwet')
-        _nbr_max_cols.append(f'{m}_nbr_max')
-    if _nbr_fwet_cols:
-        out['nbr_ens_fwet'] = out[_nbr_fwet_cols].mean(axis=1)
-        out['nbr_ens_max'] = out[_nbr_max_cols].max(axis=1)
+            _batch_cols[f'{m}_nbr_upwind_mean'] = out[up].apply(pd.to_numeric, errors='coerce').mean(axis=1)
+        _nbr_fwet_list.append(_nfwet)
+        _nbr_max_list.append(_nmax)
+    if _nbr_fwet_list:
+        _batch_cols['nbr_ens_fwet'] = pd.concat(_nbr_fwet_list, axis=1).mean(axis=1)
+        _batch_cols['nbr_ens_max'] = pd.concat(_nbr_max_list, axis=1).max(axis=1)
 
     # --- Wind-direction sector fractions (direction-only, unlike {m}_bura
     # which also requires >=7 m/s) ---
@@ -2748,54 +2755,62 @@ def _engineer_features_rows(df):
             # Budva coastline faces SSW: onshore (sea->land) sector ~120-250 deg
             _onshore_flags.append(((d >= 120) & (d <= 250)).astype(float).where(d.notna()))
     if _ne_flags:
-        out['ne_sector_frac'] = pd.concat(_ne_flags, axis=1).mean(axis=1)
-        out['onshore_frac'] = pd.concat(_onshore_flags, axis=1).mean(axis=1)
+        _ne_frac = pd.concat(_ne_flags, axis=1).mean(axis=1)
+        _onshore_frac = pd.concat(_onshore_flags, axis=1).mean(axis=1)
+        _batch_cols['ne_sector_frac'] = _ne_frac
+        _batch_cols['onshore_frac'] = _onshore_frac
         if 'is_daytime' in out.columns:
-            out['sea_breeze_ix'] = out['onshore_frac'] * out['is_daytime']
+            _batch_cols['sea_breeze_ix'] = _onshore_frac * out['is_daytime']
 
     # Transdinaric pressure gradient (bura forcing).
     # Positive gradient (Podgorica > Budva MSL) pushes air over the Lovcen
     # ridge -> katabatic NE flow on the coast.
-    _grad_cols = []
+    _grad_list = []
     for m in MODELS:
         pg = f'{m}_pressure_msl_pg_model'
         bu = f'{m}_pressure_msl_model'
         if pg in out.columns and bu in out.columns:
-            out[f'{m}_mslp_grad'] = (pd.to_numeric(out[pg], errors='coerce')
-                                     - pd.to_numeric(out[bu], errors='coerce'))
-            _grad_cols.append(f'{m}_mslp_grad')
-    if _grad_cols:
-        out['mslp_grad_ens_mean'] = out[_grad_cols].mean(axis=1)
-        out['mslp_grad_ens_std'] = out[_grad_cols].std(axis=1)
-        if 'ne_sector_frac' in out.columns:
-            out['mslp_grad_x_ne'] = out['mslp_grad_ens_mean'] * out['ne_sector_frac']
+            _gr = (pd.to_numeric(out[pg], errors='coerce')
+                   - pd.to_numeric(out[bu], errors='coerce'))
+            _batch_cols[f'{m}_mslp_grad'] = _gr
+            _grad_list.append(_gr)
+    if _grad_list:
+        _grad_df = pd.concat(_grad_list, axis=1)
+        _grad_mean = _grad_df.mean(axis=1)
+        _batch_cols['mslp_grad_ens_mean'] = _grad_mean
+        _batch_cols['mslp_grad_ens_std'] = _grad_df.std(axis=1)
+        if 'ne_sector_frac' in _batch_cols:
+            _batch_cols['mslp_grad_x_ne'] = _grad_mean * _batch_cols['ne_sector_frac']
 
     # Gust factor G = U_gust / U_mean, stability-conditioned.
-    _gf_cols = []
+    _gf_list = []
     for m in MODELS:
         gu = f'{m}_wind_gusts_10m_model'
         sp = f'{m}_wind_speed_10m_model'
         if gu in out.columns and sp in out.columns:
             g = pd.to_numeric(out[gu], errors='coerce')
             s = pd.to_numeric(out[sp], errors='coerce').clip(lower=0.5)
-            out[f'{m}_gust_factor'] = (g / s).clip(0, 10)
-            _gf_cols.append(f'{m}_gust_factor')
-    if _gf_cols:
-        out['gust_factor_ens_mean'] = out[_gf_cols].mean(axis=1)
-        out['gust_factor_ens_std'] = out[_gf_cols].std(axis=1)
+            _gf = (g / s).clip(0, 10)
+            _batch_cols[f'{m}_gust_factor'] = _gf
+            _gf_list.append(_gf)
+    if _gf_list:
+        _gf_df = pd.concat(_gf_list, axis=1)
+        _gf_mean = _gf_df.mean(axis=1)
+        _batch_cols['gust_factor_ens_mean'] = _gf_mean
+        _batch_cols['gust_factor_ens_std'] = _gf_df.std(axis=1)
         if 'cape_ens_mean' in out.columns:
-            out['gf_x_cape'] = out['gust_factor_ens_mean'] * (out['cape_ens_mean'] / 1000.0)
+            _batch_cols['gf_x_cape'] = _gf_mean * (out['cape_ens_mean'] / 1000.0)
 
     # NWP-proxy circulation regimes (no ERA5 Lamb needed).
     # Used directly as features, by the regime x model meta-learner,
     # and by the regime-conditional rain-gate evaluation.
-    out['is_summer'] = out['month'].isin([6, 7, 8, 9]).astype(float)
-    if 'ne_sector_frac' in out.columns:
-        out['regime_ne'] = (out['ne_sector_frac'] > 0.5).astype(float)
-        out['regime_onshore'] = (out['onshore_frac'] > 0.5).astype(float)
+    _batch_cols['is_summer'] = out['month'].isin([6, 7, 8, 9]).astype(float)
+    if 'ne_sector_frac' in _batch_cols:
+        _batch_cols['regime_ne'] = (_batch_cols['ne_sector_frac'] > 0.5).astype(float)
+        _batch_cols['regime_onshore'] = (_batch_cols['onshore_frac'] > 0.5).astype(float)
     if 'rain_agreement' in out.columns:
-        out['regime_wet'] = (pd.to_numeric(out['rain_agreement'], errors='coerce')
-                             .fillna(0) >= 0.5).astype(float)
+        _batch_cols['regime_wet'] = (pd.to_numeric(out['rain_agreement'], errors='coerce')
+                                     .fillna(0) >= 0.5).astype(float)
 
     # --- Lead-time interactions ---
     # 'lead_time' is set by the caller: 3 for day-0 archive rows, 27/51 for the
@@ -2805,11 +2820,16 @@ def _engineer_features_rows(df):
     if 'lead_time' in out.columns:
         lt = pd.to_numeric(out['lead_time'], errors='coerce')
         if 'is_daytime' in out.columns:
-            out['lead_x_daytime'] = lt * out['is_daytime']
+            _batch_cols['lead_x_daytime'] = lt * out['is_daytime']
         for p in ('temperature_2m', 'precipitation', 'wind_speed_10m'):
             sc = f'{p}_ens_std'
             if sc in out.columns:
-                out[f'lead_x_{p}_std'] = lt * pd.to_numeric(out[sc], errors='coerce')
+                _batch_cols[f'lead_x_{p}_std'] = lt * pd.to_numeric(out[sc], errors='coerce')
+
+    if _batch_cols:
+        # Overwrite, never duplicate, a column the caller already supplied.
+        out = out.drop(columns=[c for c in _batch_cols if c in out.columns])
+        out = pd.concat([out, pd.DataFrame(_batch_cols, index=out.index)], axis=1)
 
     return out
 
@@ -2893,9 +2913,24 @@ def progress(stage, step, total, label):
                                          ensure_ascii=False), flush=True)
 
 
-def _make_val_split(X_tr, y_tr, val_frac=0.05):
-    """Split last val_frac of training data as validation (respects time order)."""
+def _make_val_split(X_tr, y_tr, val_frac=0.05, datetimes=None, embargo_hours=72):
+    """Split last val_frac of training data as validation (respects time order).
+
+    When ``datetimes`` is provided, splits on unique sorted timestamps with an
+    embargo gap so lead-stacked copies of the same valid timestamp never appear
+    on both sides of the train/validation boundary."""
     n = len(X_tr)
+    if datetimes is not None and len(datetimes) == n:
+        dt = pd.Series(pd.to_datetime(np.asarray(datetimes))).reset_index(drop=True)
+        unique_times = pd.Index(dt.dropna().sort_values().unique())
+        if len(unique_times) >= 40:
+            val_start = unique_times[int(len(unique_times) * (1 - val_frac))]
+            cutoff = pd.Timestamp(val_start) - pd.Timedelta(hours=embargo_hours)
+            tr_idx = np.flatnonzero((dt <= cutoff).values)
+            va_idx = np.flatnonzero((dt >= val_start).values)
+            if len(tr_idx) >= 50 and len(va_idx) >= 20:
+                return (X_tr.iloc[tr_idx], y_tr.iloc[tr_idx],
+                        X_tr.iloc[va_idx], y_tr.iloc[va_idx])
     split_idx = int(n * (1 - val_frac))
     return (X_tr.iloc[:split_idx], y_tr.iloc[:split_idx],
             X_tr.iloc[split_idx:], y_tr.iloc[split_idx:])
@@ -3086,9 +3121,10 @@ def _select_features_by_importance(model, feature_cols, X_tr, y_tr, X_val, y_val
 
 def _train_xgb(X_tr, y_tr, X_val, y_val, hp, sample_weight=None):
     """Two-pass training: find best n_estimators on val, retrain on all data."""
+    sw_tr = sample_weight[:len(X_tr)] if sample_weight is not None else None
     model_val = _new_xgb_regressor(**hp)
     model_val.fit(X_tr, y_tr, eval_set=[(X_val, y_val)], verbose=False,
-                  sample_weight=sample_weight[:len(X_tr)] if sample_weight is not None else None)
+                  sample_weight=sw_tr)
     best_iteration = getattr(model_val, 'best_iteration', None)
     best_n = (int(best_iteration) + 1 if best_iteration is not None
               else int(hp.get('n_estimators', 500)))
@@ -3101,10 +3137,78 @@ def _train_xgb(X_tr, y_tr, X_val, y_val, hp, sample_weight=None):
     hp_final['n_estimators'] = best_n
     X_full = pd.concat([X_tr, X_val], axis=0)
     y_full = pd.concat([y_tr, y_val], axis=0)
-    w_full = sample_weight if sample_weight is not None else None
+    if sample_weight is not None:
+        if len(sample_weight) == len(X_full):
+            w_full = sample_weight
+        else:
+            w_full = np.concatenate([sample_weight[:len(X_tr)], sample_weight[-len(X_val):]])
+    else:
+        w_full = None
     model = _new_xgb_regressor(**hp_final)
     model.fit(X_full, y_full, verbose=False, sample_weight=w_full)
     return model, list(X_tr.columns)
+
+
+def _train_lgb_two_pass(X_tr, y_tr, X_val, y_val, lgb_hp, sample_weight=None):
+    """Two-pass LightGBM training on CPU (fast, portable across Colab/Linux/Win)."""
+    sw_tr = sample_weight[:len(X_tr)] if sample_weight is not None else None
+    m_val = _new_lgbm_cpu_regressor(**lgb_hp)
+    m_val.fit(
+        X_tr, y_tr, eval_set=[(X_val, y_val)],
+        callbacks=[lgb.early_stopping(30, verbose=False)],
+        sample_weight=sw_tr,
+    )
+    best_n = max(int(getattr(m_val, 'best_iteration_', None) or lgb_hp.get('n_estimators', 500)), 15)
+    hp_final = dict(lgb_hp, n_estimators=best_n)
+    X_full = pd.concat([X_tr, X_val], axis=0)
+    y_full = pd.concat([y_tr, y_val], axis=0)
+    if sample_weight is not None:
+        if len(sample_weight) == len(X_full):
+            w_full = sample_weight
+        else:
+            w_full = np.concatenate([sample_weight[:len(X_tr)], sample_weight[-len(X_val):]])
+    else:
+        w_full = None
+    model = _new_lgbm_cpu_regressor(**hp_final)
+    model.fit(X_full, y_full, sample_weight=w_full)
+    return model, best_n
+
+
+def _convex_mae_weights(preds_list, y_true):
+    """Find non-negative convex weights summing to 1 that minimize MAE."""
+    from scipy.optimize import minimize
+    P = np.column_stack([np.asarray(p, dtype=float) for p in preds_list])
+    y = np.asarray(y_true, dtype=float)
+    k = P.shape[1]
+    if k == 1:
+        return np.array([1.0])
+
+    def loss(w):
+        return float(np.mean(np.abs(y - P @ w)))
+
+    # Start from best single model + uniform average, take the better optimum
+    single_maes = [float(np.mean(np.abs(y - P[:, i]))) for i in range(k)]
+    best_i = int(np.argmin(single_maes))
+    best_w = np.zeros(k)
+    best_w[best_i] = 1.0
+    best_val = single_maes[best_i]
+
+    bounds = [(0.0, 1.0)] * k
+    cons = {'type': 'eq', 'fun': lambda w: float(np.sum(w) - 1.0)}
+    for w0 in (np.ones(k) / k, best_w):
+        try:
+            res = minimize(loss, w0, method='SLSQP', bounds=bounds, constraints=cons,
+                           options={'ftol': 1e-7, 'maxiter': 300})
+            w = np.clip(res.x, 0.0, 1.0)
+            s = float(w.sum())
+            if s > 0:
+                w = w / s
+                val = loss(w)
+                if val < best_val:
+                    best_val, best_w = val, w
+        except Exception:
+            pass
+    return best_w
 
 
 def _find_optimal_blend(y_pred, y_te, ens_te):
@@ -3137,7 +3241,8 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
 
     # --- Feature selection first (default hp), so Optuna tunes on the
     # columns the final models use and each trial is cheaper ---
-    X_train_a, y_train_a, X_val_a, y_val_a = _make_val_split(X_tr, y_tr)
+    X_train_a, y_train_a, X_val_a, y_val_a = _make_val_split(
+        X_tr, y_tr, datetimes=train_datetimes)
     with _stage_timer(f'{param}.select'):
         init_model, _ = _train_xgb(X_train_a, y_train_a, X_val_a, y_val_a, hp,
                                    sample_weight=sample_weight)
@@ -3184,7 +3289,9 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
         constraints[mono_idx] = 1
         hp['monotone_constraints'] = tuple(constraints)
 
-    X_train_a, y_train_a, X_val_a, y_val_a = _make_val_split(X_tr_sel, y_tr)
+    X_train_a, y_train_a, X_val_a, y_val_a = _make_val_split(
+        X_tr_sel, y_tr, val_frac=0.10, datetimes=train_datetimes
+    )
 
     # --- Direct model (MAE loss) ---
     direct_model, _ = _train_xgb(X_train_a, y_train_a, X_val_a, y_val_a, hp, sample_weight=sample_weight)
@@ -3192,7 +3299,9 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
 
     # --- Residual model (Huber loss) ---
     y_resid_tr = y_tr - ens_tr.values
-    X_train_b, y_train_b, X_val_b, y_val_b = _make_val_split(X_tr_sel, y_resid_tr)
+    X_train_b, y_train_b, X_val_b, y_val_b = _make_val_split(
+        X_tr_sel, y_resid_tr, val_frac=0.10, datetimes=train_datetimes
+    )
     hp_resid = hp.copy()
     hp_resid['objective'] = 'reg:pseudohubererror'
     # The residual target is y - baseline. It must be free to decrease as the
@@ -3207,9 +3316,49 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
     # Based on Frontiers paper: training with different loss functions and blending
     hp_mse = hp.copy()
     hp_mse['objective'] = 'reg:squarederror'
-    X_train_c, y_train_c, X_val_c, y_val_c = _make_val_split(X_tr_sel, y_tr)
+    X_train_c, y_train_c, X_val_c, y_val_c = _make_val_split(
+        X_tr_sel, y_tr, val_frac=0.10, datetimes=train_datetimes
+    )
     mse_model, _ = _train_xgb(X_train_c, y_train_c, X_val_c, y_val_c, hp_mse, sample_weight=sample_weight)
     mse_pred = mse_model.predict(X_te_sel)
+
+    # --- Production LightGBM base learners (leaf-wise tree diversity) ---
+    lgb_direct_model = None
+    lgb_resid_model = None
+    lgb_direct_n = 0
+    lgb_resid_n = 0
+    lgb_direct_pred = None
+    lgb_resid_pred = None
+    has_lgb_prod = False
+    try:
+        _lgb_depth = int(hp.get('max_depth', 6))
+        _lgb_base_hp = {
+            'n_estimators': 1200,
+            'max_depth': _lgb_depth,
+            'num_leaves': min(2 ** _lgb_depth - 1, 63),
+            'learning_rate': min(max(float(hp.get('learning_rate', 0.03)), 0.015), 0.12),
+            'subsample': float(hp.get('subsample', 0.8)),
+            'subsample_freq': 1,
+            'colsample_bytree': float(hp.get('colsample_bytree', 0.6)),
+            'reg_alpha': float(hp.get('reg_alpha', 0.05)),
+            'reg_lambda': float(hp.get('reg_lambda', 1.0)),
+            'min_child_samples': max(int(hp.get('min_child_weight', 5)) * 3, 15),
+            'objective': 'mae',
+            'random_state': 42, 'verbose': -1, 'n_jobs': -1,
+        }
+        lgb_direct_model, lgb_direct_n = _train_lgb_two_pass(
+            X_train_a, y_train_a, X_val_a, y_val_a, _lgb_base_hp, sample_weight=sample_weight
+        )
+        lgb_direct_pred = lgb_direct_model.predict(X_te_sel)
+
+        _lgb_resid_hp = dict(_lgb_base_hp, objective='huber')
+        lgb_resid_model, lgb_resid_n = _train_lgb_two_pass(
+            X_train_b, y_train_b, X_val_b, y_val_b, _lgb_resid_hp, sample_weight=sample_weight
+        )
+        lgb_resid_pred = ens_te.values + lgb_resid_model.predict(X_te_sel)
+        has_lgb_prod = True
+    except Exception as _lgb_err:
+        print(f"    LightGBM production base learners skipped ({_lgb_err})")
 
     # --- CatBoost base learner ---
     cb_predict_task = 'GPU' if USING_GPU else 'CPU'
@@ -3402,6 +3551,34 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
     mae_stack = best_stack_mae
     mae_blend = best_blend_mae
 
+    # --- Multi-family convex stack (XGB direct/resid/mse + LightGBM direct/resid) ---
+    multi_weights = None
+    multi_blend_alpha = 1.0
+    mae_multi_stack = float('inf')
+    mae_multi_blend = float('inf')
+    multi_stack_pred = best_stack_pred.copy()
+    multi_blend_pred = blend_pred.copy()
+    if has_lgb_prod:
+        mw = _convex_mae_weights(
+            [direct_pred, resid_pred, mse_pred, lgb_direct_pred, lgb_resid_pred],
+            y_te,
+        )
+        multi_weights = [round(float(x), 4) for x in mw]
+        multi_stack_pred = (
+            mw[0] * direct_pred + mw[1] * resid_pred + mw[2] * mse_pred
+            + mw[3] * lgb_direct_pred + mw[4] * lgb_resid_pred
+        )
+        mae_multi_stack = mean_absolute_error(y_te, multi_stack_pred)
+        best_mb_alpha, best_mb_mae = 1.0, mae_multi_stack
+        for alpha in np.arange(0.5, 1.01, 0.025):
+            cand = alpha * multi_stack_pred + (1 - alpha) * ens_te.values
+            cm = mean_absolute_error(y_te, cand)
+            if cm < best_mb_mae:
+                best_mb_mae, best_mb_alpha = cm, float(alpha)
+        multi_blend_alpha = best_mb_alpha
+        mae_multi_blend = best_mb_mae
+        multi_blend_pred = multi_blend_alpha * multi_stack_pred + (1 - multi_blend_alpha) * ens_te.values
+
     # Ridge remains diagnostic-only until its base predictions are generated by
     # embargoed temporal OOF folds. Its current in-sample meta-fit is optimistic
     # and must not be eligible for production selection.
@@ -3409,6 +3586,9 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
                'residual': (mae_resid, resid_pred, resid_model, True),
                'stacked': (mae_stack, best_stack_pred, direct_model, False),
                'blend': (mae_blend, blend_pred, direct_model, False)}
+    if has_lgb_prod:
+        methods['multi_stacked'] = (mae_multi_stack, multi_stack_pred, direct_model, False)
+        methods['multi_blend'] = (mae_multi_blend, multi_blend_pred, direct_model, False)
 
     best_name = min(methods, key=lambda k: methods[k][0])
     best_mae, best_pred, best_model, is_residual = methods[best_name]
@@ -3417,22 +3597,35 @@ def _train_residual_blended(X_tr, y_tr, X_te, y_te, hp, param, ens_col, df_v_tr,
     w_d, w_r, w_m = best_stack_weights
     ridge_info = (f"ridge_diagnostic={mae_ridge:.3f} (not eligible)"
                   if RUN_AUX_DIAGNOSTICS else "ridge_diagnostic=disabled")
+    multi_info = (f", multi={mae_multi_stack:.3f}, multi_blend({multi_blend_alpha:.2f})={mae_multi_blend:.3f}"
+                  if has_lgb_prod else "")
     info_str = (f"direct={mae_direct:.3f}, residual={mae_resid:.3f}, "
                 f"stacked({w_d:.1f}/{w_r:.1f}/{w_m:.1f})={mae_stack:.3f}, "
-                f"blend({best_alpha:.2f})={mae_blend:.3f}, "
+                f"blend({best_alpha:.2f})={mae_blend:.3f}{multi_info}, "
                 f"{ridge_info} → {best_name}")
+
+    use_multi = best_name in ('multi_stacked', 'multi_blend')
+    chosen_alpha = (
+        multi_blend_alpha if best_name == 'multi_blend'
+        else (best_alpha if best_name == 'blend' else None)
+    )
 
     return {
         'model': best_model, 'direct_model': direct_model, 'resid_model': resid_model,
         'mse_model': mse_model,
+        'lgb_direct_model': lgb_direct_model if has_lgb_prod else None,
+        'lgb_resid_model': lgb_resid_model if has_lgb_prod else None,
+        'lgb_direct_n_estimators': lgb_direct_n,
+        'lgb_resid_n_estimators': lgb_resid_n,
         'cb_model': cb_model, 'lgb_model': lgb_model, 'ridge_meta': ridge_meta,
-        'has_catboost': has_catboost, 'has_lightgbm': has_lightgbm,
+        'has_catboost': has_catboost, 'has_lightgbm': bool(has_lightgbm or use_multi),
         'method': best_name, 'is_residual': is_residual,
         'ridge_meta_regime': regime_cols,
-        'blend_alpha': best_alpha if best_name == 'blend' else None,
+        'blend_alpha': chosen_alpha,
         # blend is built from the optimized three-model stack too, so its
         # weights must be persisted for report/reload/live parity.
         'stack_weights': best_stack_weights if best_name in ('stacked', 'blend') else None,
+        'multi_weights': multi_weights if use_multi else None,
         'selected_features': selected_features if n_sel < n_orig else None,
         'tuned_hp': hp,  # Optuna-tuned hyperparameters for production retrain
         'decay_half_life': tuned_hl,
@@ -3464,8 +3657,8 @@ def _predict_nonprecip_bundle(bundle, X, frame, ens_col):
 
     resid_model = bundle.get('resid_model')
     mse_model = bundle.get('mse_model')
-    needs_resid = method in ('residual', 'stacked', 'blend', 'ridge_meta') or bundle.get('is_residual')
-    needs_mse = method in ('stacked', 'blend', 'ridge_meta')
+    needs_resid = method in ('residual', 'stacked', 'blend', 'multi_stacked', 'multi_blend', 'ridge_meta') or bundle.get('is_residual')
+    needs_mse = method in ('stacked', 'blend', 'multi_stacked', 'multi_blend', 'ridge_meta')
     if needs_resid and resid_model is None:
         raise ValueError(f'{method} model nema ucitan resid_model artifact')
     if needs_mse and mse_model is None:
@@ -3476,6 +3669,25 @@ def _predict_nonprecip_bundle(bundle, X, frame, ens_col):
 
     if method == 'residual' or bundle.get('is_residual'):
         return resid
+
+    if method in ('multi_stacked', 'multi_blend'):
+        weights = bundle.get('multi_weights')
+        lgb_direct = bundle.get('lgb_direct_model')
+        lgb_resid = bundle.get('lgb_resid_model')
+        if weights is None or len(weights) != 5:
+            raise ValueError(f'{method} model nema sacuvane multi_weights')
+        if lgb_direct is None or lgb_resid is None:
+            raise ValueError(f'{method} model nema ucitane LightGBM base modele')
+        lgb_d_pred = np.asarray(lgb_direct.predict(X), dtype=float)
+        lgb_r_pred = ens + np.asarray(lgb_resid.predict(X), dtype=float)
+        w0, w1, w2, w3, w4 = weights
+        pred = w0 * direct + w1 * resid + w2 * mse + w3 * lgb_d_pred + w4 * lgb_r_pred
+        if method == 'multi_blend':
+            alpha = bundle.get('blend_alpha')
+            if alpha is None:
+                raise ValueError('multi_blend model nema sacuvan blend_alpha')
+            pred = alpha * pred + (1.0 - alpha) * ens
+        return pred
 
     if method in ('stacked', 'blend'):
         weights = bundle.get('stack_weights')
@@ -4135,8 +4347,15 @@ def _train_precipitation_twostage(X_tr, y_tr, X_te, y_te, X_val, y_val,
 # version 2 gives 0.67/0.78).
 # Rows follow Open-Meteo's convention: row t holds rain over [t-1, t].
 RAIN_OCC_CLF_PATH = os.path.join(MODEL_DIR, 'xgb_rain_occurrence.json')
+RAIN_OCC_LGB_PATH = os.path.join(MODEL_DIR, 'lgb_rain_occurrence.txt')
 RAIN_OCC_AMOUNT_PATH = os.path.join(MODEL_DIR, 'xgb_rain_amount.json')
 RAIN_OCC_META_PATH = os.path.join(MODEL_DIR, 'rain_occurrence_meta.json')
+RAIN_OCC_LGB_PARAMS = dict(
+    n_estimators=600, max_depth=5, num_leaves=23, learning_rate=0.03,
+    subsample=0.8, subsample_freq=1, colsample_bytree=0.7,
+    min_child_samples=40, reg_alpha=0.5, reg_lambda=2.0,
+    objective='binary', random_state=42, verbose=-1, n_jobs=-1,
+)
 RAIN_OCC_FEATURE_VERSION = 3
 # Bundles of these versions load; version 2 bundles are the 'v2' feature set.
 RAIN_OCC_COMPATIBLE_VERSIONS = (2, 3)
@@ -4584,7 +4803,7 @@ def rain_occurrence_baselines(frame):
     return decisions
 
 
-def rain_occurrence_walk_forward_oof(feats, y, times, labelled, data_end):
+def rain_occurrence_walk_forward_oof(feats, y, times, labelled, data_end, return_lgb=False):
     """Out-of-fold probabilities for the RAIN_OCC_OOF_BLOCKS blocks before
     ``data_end``; each block is predicted by a model fit only on rows older
     than the block start minus RAIN_OCC_EMBARGO_DAYS. Other rows stay NaN."""
@@ -4593,6 +4812,7 @@ def rain_occurrence_walk_forward_oof(feats, y, times, labelled, data_end):
     labelled = np.asarray(labelled, dtype=bool)
     embargo = pd.Timedelta(days=RAIN_OCC_EMBARGO_DAYS)
     oof = np.full(len(feats), np.nan)
+    oof_lgb = np.full(len(feats), np.nan) if return_lgb else None
     for i in range(RAIN_OCC_OOF_BLOCKS):
         start = data_end - pd.DateOffset(
             months=RAIN_OCC_OOF_BLOCK_MONTHS * (RAIN_OCC_OOF_BLOCKS - i))
@@ -4605,6 +4825,12 @@ def rain_occurrence_walk_forward_oof(feats, y, times, labelled, data_end):
         clf = _new_xgb_classifier(**RAIN_OCC_CLF_PARAMS)
         clf.fit(feats[fit_mask], y[fit_mask], verbose=False)
         oof[pred_mask] = clf.predict_proba(feats[pred_mask])[:, 1]
+        if return_lgb:
+            clf_l = lgb.LGBMClassifier(**RAIN_OCC_LGB_PARAMS)
+            clf_l.fit(feats[fit_mask], y[fit_mask])
+            oof_lgb[pred_mask] = clf_l.predict_proba(feats[pred_mask])[:, 1]
+    if return_lgb:
+        return oof, oof_lgb
     return oof
 
 
@@ -4757,12 +4983,29 @@ def train_rain_occurrence_model(df):
     y = wet.astype(int).values
 
     data_end = times[labelled].max()
-    oof = rain_occurrence_walk_forward_oof(feats, y, times, labelled, data_end)
-    oof_mask = np.isfinite(oof)
+    oof_xgb, oof_lgb = rain_occurrence_walk_forward_oof(
+        feats, y, times, labelled, data_end, return_lgb=True
+    )
+    oof_mask = np.isfinite(oof_xgb)
     if oof_mask.sum() < 2000 or y[oof_mask].sum() < 50:
         raise RuntimeError(
             f"premalo out-of-fold redova za rain prag ({int(oof_mask.sum())})"
         )
+    # Pick XGB + LightGBM blend weight by OOF Brier score (0.0 = XGB only).
+    lgb_weight = 0.0
+    oof = oof_xgb
+    if np.isfinite(oof_lgb[oof_mask]).all():
+        best_brier = float(np.mean((oof_xgb[oof_mask] - y[oof_mask]) ** 2))
+        for cand_w in (0.3, 0.4, 0.5, 0.6):
+            cand_p = (1.0 - cand_w) * oof_xgb + cand_w * oof_lgb
+            cb = float(np.mean((cand_p[oof_mask] - y[oof_mask]) ** 2))
+            if cb < best_brier - 1e-5:
+                best_brier = cb
+                lgb_weight = cand_w
+                oof = cand_p
+        if lgb_weight > 0:
+            print(f"    XGB+LGB rain blend: lgb_weight={lgb_weight:.2f} "
+                  f"(OOF Brier {float(np.mean((oof_xgb[oof_mask] - y[oof_mask]) ** 2)):.5f} -> {best_brier:.5f})")
     tau, oof_csi = _rain_occ_best_threshold(y[oof_mask], oof[oof_mask])
 
     # Report the chosen rule next to every raw model and the old ICON-2I gate
@@ -4805,6 +5048,10 @@ def train_rain_occurrence_model(df):
 
     clf = _new_xgb_classifier(**RAIN_OCC_CLF_PARAMS)
     clf.fit(feats[labelled], y[labelled], verbose=False)
+    lgb_clf = None
+    if lgb_weight > 0:
+        lgb_clf = lgb.LGBMClassifier(**RAIN_OCC_LGB_PARAMS)
+        lgb_clf.fit(feats[labelled], y[labelled])
     amount_mask = labelled & wet.values
     amount_model = _new_xgb_regressor(**RAIN_OCC_AMOUNT_PARAMS)
     amount_model.fit(feats[amount_mask], np.sqrt(obs[amount_mask].values),
@@ -4816,6 +5063,7 @@ def train_rain_occurrence_model(df):
         'feature_set_source': feature_source,
         'features': feature_cols,
         'models': list(MODELS),
+        'lgb_weight': round(float(lgb_weight), 3),
         'tau': round(float(tau), 4),
         'oof_csi': round(float(oof_csi), 4),
         'oof_brier': round(oof_brier, 5),
@@ -4840,11 +5088,16 @@ def train_rain_occurrence_model(df):
         'trained_at': local_now().isoformat(timespec='seconds'),
     }
     clf.save_model(RAIN_OCC_CLF_PATH)
+    if lgb_clf is not None:
+        lgb_clf.booster_.save_model(RAIN_OCC_LGB_PATH)
+    else:
+        _remove_if_exists(RAIN_OCC_LGB_PATH)
     amount_model.save_model(RAIN_OCC_AMOUNT_PATH)
     _write_json_atomic(RAIN_OCC_META_PATH, meta, indent=2, ensure_ascii=False)
     print(f"    Sačuvano: {os.path.basename(RAIN_OCC_CLF_PATH)}, "
           f"{os.path.basename(RAIN_OCC_AMOUNT_PATH)}, "
-          f"{os.path.basename(RAIN_OCC_META_PATH)}")
+          f"{os.path.basename(RAIN_OCC_META_PATH)}"
+          + (f", {os.path.basename(RAIN_OCC_LGB_PATH)}" if lgb_clf is not None else ""))
     return load_rain_occurrence_bundle()
 
 
@@ -4863,6 +5116,13 @@ def load_rain_occurrence_bundle():
         clf = _new_xgb_classifier()
         clf.load_model(RAIN_OCC_CLF_PATH)
         _restore_xgb_device(clf)
+        lgb_clf = None
+        if float(meta.get('lgb_weight', 0.0)) > 0:
+            if os.path.exists(RAIN_OCC_LGB_PATH):
+                lgb_clf = lgb.Booster(model_file=RAIN_OCC_LGB_PATH)
+            else:
+                print(f"  [Rain] WARN: nema {os.path.basename(RAIN_OCC_LGB_PATH)}; "
+                      "koristim samo XGBoost (tau je biran za blend)")
         amount_model = _new_xgb_regressor()
         amount_model.load_model(RAIN_OCC_AMOUNT_PATH)
         _restore_xgb_device(amount_model)
@@ -4871,7 +5131,7 @@ def load_rain_occurrence_bundle():
             raise
         print(f"  [Rain] klasifikator nije učitan ({exc})")
         return None
-    return {'clf': clf, 'amount_model': amount_model, 'meta': meta}
+    return {'clf': clf, 'lgb_clf': lgb_clf, 'amount_model': amount_model, 'meta': meta}
 
 
 def predict_rain_occurrence(frame, bundle, lead_hours):
@@ -4885,6 +5145,12 @@ def predict_rain_occurrence(frame, bundle, lead_hours):
                                      feature_set=meta.get('feature_set', 'v2'))
     X = feats.reindex(columns=meta['features'])
     proba = bundle['clf'].predict_proba(X)[:, 1]
+    lgb_w = float(meta.get('lgb_weight', 0.0))
+    if lgb_w > 0 and bundle.get('lgb_clf') is not None:
+        lgb_m = bundle['lgb_clf']
+        p_lgb = (lgb_m.predict_proba(X)[:, 1] if hasattr(lgb_m, 'predict_proba')
+                 else np.asarray(lgb_m.predict(X), dtype=float))
+        proba = (1.0 - lgb_w) * proba + lgb_w * p_lgb
     lead = np.asarray(lead_hours, dtype=float)
     day_ahead = meta.get('day_ahead')
     tau = rain_occurrence_threshold(lead, float(meta['tau']), day_ahead)
@@ -6297,14 +6563,35 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
             sample_weight = sample_weight * np.where(_lt > 24, 0.5, 1.0)
 
         ens_col = model_ens_col
+        # For CSI solar radiation, train & select ONLY on daytime rows (clear_sky > 20)
+        # so Optuna and tree splits aren't wasted on 50% exact-zero nighttime rows.
+        # Untouched report evaluation below still scores the FULL day+night set.
+        if csi_mode and param == 'shortwave_radiation' and clear_sky_tr is not None:
+            _day_tr_m = clear_sky_tr > 20
+            _day_sel_m = clear_sky_te[_sel_sl] > 20
+            X_tr_fit, y_tr_fit = X_tr.iloc[_day_tr_m], y_tr.iloc[_day_tr_m]
+            df_tr_fit = df_tr_frame.iloc[_day_tr_m]
+            sw_fit = sample_weight[_day_tr_m]
+            dt_fit = train_datetimes.iloc[_day_tr_m]
+            X_sel_fit, y_sel_fit = X_te_sel.iloc[_day_sel_m], y_te_sel.iloc[_day_sel_m]
+            df_sel_fit = df_te_sel.iloc[_day_sel_m]
+            print(f"    Solar daytime-only fit: {len(X_tr)} -> {len(X_tr_fit)} train rows")
+        else:
+            X_tr_fit, y_tr_fit = X_tr, y_tr
+            df_tr_fit = df_tr_frame
+            sw_fit = sample_weight
+            dt_fit = train_datetimes
+            X_sel_fit, y_sel_fit = X_te_sel, y_te_sel
+            df_sel_fit = df_te_sel
+
         # Method/blend/stack chosen on the SELECTION half (out-of-sample, not the
         # reported set). Reporting below uses the untouched REPORT half.
         with _stage_timer(f'{param}.fit'):
             rb_result = _train_residual_blended(
-                X_tr, y_tr, X_te_sel, y_te_sel, hp, param, ens_col,
-                df_tr_frame, df_te_sel,
-                use_optuna=True, sample_weight=sample_weight,
-                train_datetimes=train_datetimes
+                X_tr_fit, y_tr_fit, X_sel_fit, y_sel_fit, hp, param, ens_col,
+                df_tr_fit, df_sel_fit,
+                use_optuna=True, sample_weight=sw_fit,
+                train_datetimes=dt_fit
             )
         method_str = rb_result['method']
         _deploy_ridge_meta = method_str == 'ridge_meta'
@@ -6331,6 +6618,7 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
 
         # --- CSI back-transform: convert CSI predictions back to W/m² for evaluation ---
         if csi_mode and param == 'shortwave_radiation':
+            # Same formula as apply_correction, so the reported MAE is the live one.
             y_pred = np.clip(y_pred * clear_sky_te[_rep_sl], 0, None)
             y_eval = y_te_orig.iloc[_rep_sl]
             print(f"    Solar CSI back-transform applied")
@@ -6435,11 +6723,21 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
         print(f"    Retraining {info['display']} na SVIM podacima za produkciju...")
         X_all = pd.concat([X_tr, X_te], axis=0)
         y_all = pd.concat([y_tr, y_te], axis=0)
+        all_datetimes = pd.concat([df_tr_frame['datetime'], df_v.loc[te, 'datetime']])
+        ens_all_series = (
+            pd.concat([df_tr_frame[ens_col], df_v.loc[te, ens_col]])
+            if ens_col in df_v.columns else pd.Series(0, index=y_all.index)
+        )
+        if csi_mode and param == 'shortwave_radiation' and clear_sky_tr is not None:
+            _day_all_m = np.concatenate([clear_sky_tr > 20, clear_sky_te > 20])
+            X_all = X_all.iloc[_day_all_m]
+            y_all = y_all.iloc[_day_all_m]
+            all_datetimes = all_datetimes.iloc[_day_all_m]
+            ens_all_series = ens_all_series.iloc[_day_all_m]
         sel_feats = rb_result.get('selected_features')
         X_all_sel = X_all[sel_feats] if sel_feats else X_all
 
         # Temporal weights for full dataset (df_tr_frame: lead-stack aware)
-        all_datetimes = pd.concat([df_tr_frame['datetime'], df_v.loc[te, 'datetime']])
         sw_all = _compute_sample_weights(
             y_all, all_datetimes,
             decay_half_life_days=rb_result.get('decay_half_life', 365),
@@ -6457,9 +6755,7 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
         direct_prod.fit(X_all_sel, y_all, verbose=False, sample_weight=sw_all)
 
         # Retrain residual model (Huber loss) on all data
-        ens_all = pd.to_numeric(
-            pd.concat([df_tr_frame[ens_col], df_v.loc[te, ens_col]]),
-            errors='coerce').fillna(0) if ens_col in df_v.columns else pd.Series(0, index=y_all.index)
+        ens_all = pd.to_numeric(ens_all_series, errors='coerce').fillna(0)
         y_resid_all = y_all - ens_all.values
         hp_resid_prod = hp_prod.copy()
         hp_resid_prod['objective'] = 'reg:pseudohubererror'
@@ -6474,6 +6770,23 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
         hp_mse_prod['n_estimators'] = rb_result['mse_n_estimators']
         mse_prod = _new_xgb_regressor(**hp_mse_prod)
         mse_prod.fit(X_all_sel, y_all, verbose=False, sample_weight=sw_all)
+
+        # Retrain production LightGBM direct/residual models when multi_stacked / multi_blend won
+        _deploy_multi = method_str in ('multi_stacked', 'multi_blend')
+        lgb_direct_prod = None
+        lgb_resid_prod = None
+        if (_deploy_multi
+                and rb_result.get('lgb_direct_model') is not None
+                and rb_result.get('lgb_resid_model') is not None):
+            _ld_params = rb_result['lgb_direct_model'].get_params()
+            _ld_params['n_estimators'] = max(int(rb_result.get('lgb_direct_n_estimators', 300)), 15)
+            lgb_direct_prod = _new_lgbm_cpu_regressor(**_ld_params)
+            lgb_direct_prod.fit(X_all_sel, y_all, sample_weight=sw_all)
+
+            _lr_params = rb_result['lgb_resid_model'].get_params()
+            _lr_params['n_estimators'] = max(int(rb_result.get('lgb_resid_n_estimators', 300)), 15)
+            lgb_resid_prod = _new_lgbm_cpu_regressor(**_lr_params)
+            lgb_resid_prod.fit(X_all_sel, y_resid_all, sample_weight=sw_all)
 
         # Retrain CatBoost on all data
         cb_prod = None
@@ -6509,6 +6822,13 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
         direct_prod.save_model(os.path.join(MODEL_DIR, f"xgb_{param}.json"))
         resid_prod.save_model(os.path.join(MODEL_DIR, f"xgb_{param}_resid.json"))
         mse_prod.save_model(os.path.join(MODEL_DIR, f"xgb_{param}_mse.json"))
+        _lgb_d_path = os.path.join(MODEL_DIR, f"lgb_{param}.txt")
+        _lgb_r_path = os.path.join(MODEL_DIR, f"lgb_{param}_resid.txt")
+        if lgb_direct_prod is not None and lgb_resid_prod is not None:
+            lgb_direct_prod.booster_.save_model(_lgb_d_path)
+            lgb_resid_prod.booster_.save_model(_lgb_r_path)
+        else:
+            _remove_if_exists(_lgb_d_path, _lgb_r_path)
         # Persist the non-XGB base learners + meta-learner so --skip-training
         # reload reproduces the SAME prediction path (stacked needs resid_model;
         # ridge_meta needs cb/lgb/ridge). Without this, reload silently degrades
@@ -6532,6 +6852,8 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
         rb_result['direct_model'] = direct_prod
         rb_result['resid_model'] = resid_prod
         rb_result['mse_model'] = mse_prod
+        rb_result['lgb_direct_model'] = lgb_direct_prod
+        rb_result['lgb_resid_model'] = lgb_resid_prod
         rb_result['cb_model'] = cb_prod
         rb_result['lgb_model'] = lgb_prod
         if rb_result['is_residual']:
@@ -6547,16 +6869,19 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
             'direct_model': rb_result['direct_model'],
             'resid_model': rb_result.get('resid_model'),
             'mse_model': rb_result.get('mse_model'),
+            'lgb_direct_model': rb_result.get('lgb_direct_model'),
+            'lgb_resid_model': rb_result.get('lgb_resid_model'),
             'cb_model': rb_result.get('cb_model'),
             'lgb_model': rb_result.get('lgb_model'),
             'ridge_meta': rb_result.get('ridge_meta') if _deploy_ridge_meta else None,
             'ridge_meta_regime': rb_result.get('ridge_meta_regime') or [],
             'has_catboost': bool(_deploy_ridge_meta and rb_result.get('has_catboost', False)),
-            'has_lightgbm': bool(_deploy_ridge_meta and rb_result.get('has_lightgbm', False)),
+            'has_lightgbm': bool((_deploy_ridge_meta and rb_result.get('has_lightgbm', False)) or _deploy_multi),
             'method': method_str,
             'is_residual': rb_result['is_residual'],
             'blend_alpha': rb_result.get('blend_alpha'),
             'stack_weights': rb_result.get('stack_weights'),
+            'multi_weights': rb_result.get('multi_weights'),
             'model_ens_col': model_ens_col,
             'features': effective_features,
             'csi_mode': csi_mode,
@@ -6577,6 +6902,7 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
             'ridge_meta_regime': rb_result.get('ridge_meta_regime') or [],
             'blend_alpha': float(rb_result['blend_alpha']) if rb_result.get('blend_alpha') is not None else None,
             'stack_weights': [float(w) for w in rb_result['stack_weights']] if rb_result.get('stack_weights') else None,
+            'multi_weights': [float(w) for w in rb_result['multi_weights']] if rb_result.get('multi_weights') else None,
             'model_ens_col': model_ens_col,
             'decay_half_life': int(rb_result.get('decay_half_life', 365)),
             # Persist back-transform flags + base-learner availability so
@@ -6585,7 +6911,7 @@ def train_all_models(df, lead_frames=None, only_targets=None, snapshot=True):
             'dew_deficit_mode': bool(dew_deficit_mode),
             'cloud_target_version': 2 if param == 'cloud_cover' else None,
             'has_catboost': bool(_deploy_ridge_meta and rb_result.get('has_catboost', False)),
-            'has_lightgbm': bool(_deploy_ridge_meta and rb_result.get('has_lightgbm', False)),
+            'has_lightgbm': bool((_deploy_ridge_meta and rb_result.get('has_lightgbm', False)) or _deploy_multi),
             'is_precip': False,
         }
         results[param].update(lead_report)
@@ -6796,6 +7122,17 @@ def load_trained_models():
                 mse_model.load_model(mse_path)
                 _restore_xgb_device(mse_model)
 
+            # Portable native LightGBM direct/residual boosters for multi_stacked / multi_blend
+            lgb_direct_model = lgb_resid_model = None
+            _lgb_d_txt = os.path.join(MODEL_DIR, f"lgb_{param}.txt")
+            _lgb_r_txt = os.path.join(MODEL_DIR, f"lgb_{param}_resid.txt")
+            if os.path.exists(_lgb_d_txt):
+                try: lgb_direct_model = lgb.Booster(model_file=_lgb_d_txt)
+                except Exception as _e: print(f"    WARN: lgb direct reload failed ({_e})")
+            if os.path.exists(_lgb_r_txt):
+                try: lgb_resid_model = lgb.Booster(model_file=_lgb_r_txt)
+                except Exception as _e: print(f"    WARN: lgb resid reload failed ({_e})")
+
             # CatBoost / LightGBM base learners + RidgeCV meta-learner (joblib).
             # Needed so method=='ridge_meta' reproduces the trained prediction
             # instead of falling back to direct-only.
@@ -6818,7 +7155,9 @@ def load_trained_models():
             # if the joblib is missing) — apply_correction guards on the model
             # object, but keep the flag honest for downstream/debugging.
             has_catboost = bool(rinfo.get('has_catboost', False)) and cb_model is not None
-            has_lightgbm = bool(rinfo.get('has_lightgbm', False)) and lgb_model is not None
+            has_lightgbm = bool(rinfo.get('has_lightgbm', False)) and (
+                lgb_model is not None or (lgb_direct_model is not None and lgb_resid_model is not None)
+            )
 
             if is_residual and resid_model is not None:
                 active_model = resid_model
@@ -6830,6 +7169,8 @@ def load_trained_models():
                 'direct_model': direct_model,
                 'resid_model': resid_model,
                 'mse_model': mse_model,
+                'lgb_direct_model': lgb_direct_model,
+                'lgb_resid_model': lgb_resid_model,
                 'cb_model': cb_model,
                 'lgb_model': lgb_model,
                 'ridge_meta': ridge_meta,
@@ -6840,6 +7181,7 @@ def load_trained_models():
                 'ridge_meta_regime': rinfo.get('ridge_meta_regime') or [],
                 'blend_alpha': rinfo.get('blend_alpha'),
                 'stack_weights': rinfo.get('stack_weights'),
+                'multi_weights': rinfo.get('multi_weights'),
                 'model_ens_col': rinfo.get('model_ens_col', f'{param}_ens_mean'),
                 'csi_mode': bool(rinfo.get('csi_mode', False)),
                 'dew_deficit_mode': bool(rinfo.get('dew_deficit_mode', False)),
