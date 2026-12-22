@@ -2,9 +2,34 @@
 
 The published page is `docs/dugorocne-najave.html`: a hand-maintained static page,
 separate from the automated short-range forecast pipeline. It keeps the original
-design (its own CSS, inline SVG figures, four articles: summer 2026, winter 2026/27,
-El Niño, Balkan do 2030). JavaScript is only used for the sea-temperature tooltip;
-every figure has its numbers in the text, an `aria-label` or a data table.
+design (its own CSS, inline SVG figures) and has two articles: winter 2026/27 and
+El Niño. There is no JavaScript; every figure has its numbers in the text, an
+`aria-label` or a data table.
+
+## Revision: 22 December 2026
+
+The summer 2026 and Balkan do 2030 articles and the August snow map were removed.
+The winter and El Niño articles were rewritten. Sources checked on 2026-12-22.
+
+| Source edition | Values used |
+| --- | --- |
+| NOAA CPC discussion, 10 December 2026 | 1 in 4 chance of RONI ≥ +2.5 °C in NDJ; next discussion 14 January 2027 |
+| NOAA CPC strengths, December 2026 | Very strong: NDJ 96, DJF 77, JFM 32, FMA 2%; neutral AMJ 58, MJJ 72, JJA 58%; La Niña JAS 51% |
+| NOAA CPC indices | SON 2026: RONI +2.15, ONI +2.73 °C; week of 16 December +3.6 °C (relative +2.6) |
+| WMO, 3 and 22 December 2026 | Strongest El Niño since 1950; peak around January 2027; January–March rainfall by region |
+| C3S, 10 December 2026 | Late winter like a negative AO; mild southwest; north and east mild in January, near normal or slightly below in February; January–February wet except the extreme north and south |
+| ECMWF via Open-Meteo, grid point 42.295 N 18.621 E (sea) | Weekly run of 21 December, monthly run of 1 December; `*_anomaly`, `temperature_2m_anomaly_ltm1` |
+| The Watchers, 18 December 2026 | ECMWF polar vortex forecast: 50 m/s to about 10 m/s by 20 January, 101-member mean stays westerly |
+| Met Office, 10 December 2026 | 2027: 1.70 °C (1.58–1.82) above 1850–1900 |
+| FAO, 4 December 2026 | Food price index 5.4% above November 2025 |
+
+Computed for this revision:
+
+- Pacific map: `karta_pacifika.py 2026-12-19`, Niño 3.4 box +3.69 °C.
+- ERA5 (`models=era5`, 42.25 N 19.00 E, 1991–2020 base): November +0.48 °C, 1–16 December
+  −1.85 °C; February 1983 −2.1, 1998 +1.7, 2016 +3.2 °C.
+- Station IBUDVA5, 1 October – 20 December: 600 mm (November 328 mm); 2020–2024: 433, 463,
+  483, 555, 466 mm; 2025: 705 mm. 2025 and 2026 have gaps, so the page says "at least".
 
 ## Revision: 21 November 2026
 
@@ -105,13 +130,13 @@ reproduces the August averages (Budva 13 / 31 / 44, Podgorica 18 / 43 / 67).
 
 ## Updating
 
-1. Read the latest primary-source editions first: NOAA discussion on 8 October 2026,
-   C3S graphical products on 10 October 2026 at 12:00 UTC (14:00 in Montenegro),
-   RONI by the 5th of each month.
+1. Read the latest primary-source editions first: C3S graphical products on 10 January
+   2027 at 12:00 UTC (13:00 in Montenegro), NOAA discussion on 14 January 2027, RONI by
+   the 5th of each month.
 2. Edit the HTML by hand. Keep the article `meta` dates, the figure captions and
    `aria-label`s, the data tables and the source list in step with the text.
 3. For a new Pacific map run `python karta_pacifika.py YYYY-MM-DD` and paste the
    `.b64` into the map's `<image href>`. Update the box value, date and caption.
-4. Check the page at desktop and phone widths, with and without JavaScript.
+4. Check the page at desktop and phone widths.
 5. Keep the older PDFs as dated archive documents. `doc_*.py` and `patch_page.py`
    generated the August edition and should not be run for later updates.
