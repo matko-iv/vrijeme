@@ -220,5 +220,79 @@
    "precipitation": "promoted",
    "shortwave_radiation": "promoted"
   }
+ },
+ {
+  "timestamp": "2026-12-22T13:50:32.990337",
+  "data_rows": 56693,
+  "data_end": "2026-12-21 16:00:00",
+  "lead_stack": true,
+  "trials": 30,
+  "metrics": {
+   "temperature_2m": {
+    "mae": 0.744,
+    "quantile_crps": 0.5665,
+    "method": "multi_blend",
+    "rain_gate_mode": null
+   },
+   "dew_point_2m": {
+    "mae": 1.115,
+    "quantile_crps": null,
+    "method": "multi_stacked",
+    "rain_gate_mode": null
+   },
+   "relative_humidity_2m": {
+    "mae": 5.455,
+    "quantile_crps": null,
+    "method": "multi_stacked",
+    "rain_gate_mode": null
+   },
+   "wind_speed_10m": {
+    "mae": 0.292,
+    "quantile_crps": 0.2101,
+    "method": "multi_stacked",
+    "rain_gate_mode": null
+   },
+   "wind_gusts_10m": {
+    "mae": 0.566,
+    "quantile_crps": 0.4081,
+    "method": "multi_blend",
+    "rain_gate_mode": null
+   },
+   "pressure_msl": {
+    "mae": 0.269,
+    "quantile_crps": null,
+    "method": "multi_blend",
+    "rain_gate_mode": null
+   },
+   "cloud_cover": {
+    "mae": 11.33,
+    "quantile_crps": null,
+    "method": "multi_stacked",
+    "rain_gate_mode": null
+   },
+   "precipitation": {
+    "mae": 0.255,
+    "quantile_crps": 0.109,
+    "method": "tweedie",
+    "rain_gate_mode": "trusted"
+   },
+   "shortwave_radiation": {
+    "mae": 21.441,
+    "quantile_crps": null,
+    "method": "multi_stacked",
+    "rain_gate_mode": null
+   }
+  },
+  "champion_gate": {
+   "temperature_2m": "promoted",
+   "dew_point_2m": "promoted",
+   "relative_humidity_2m": "promoted",
+   "wind_speed_10m": "promoted",
+   "wind_gusts_10m": "promoted",
+   "pressure_msl": "WARN regression 0.227 -> 0.269 (rollback: trained_models_v2/_champion)",
+   "cloud_cover": "promoted",
+   "precipitation": "WARN regression 0.171 -> 0.255 (rollback: trained_models_v2/_champion)",
+   "shortwave_radiation": "promoted"
+  }
  }
 ]
