@@ -378,6 +378,29 @@
 	<p>Senzor temperature i vlažnosti na stanici ne radi od 21. novembra. Te dvije veličine zato pokrivaju samo prvih devet dana.</p>
 	<p>Od 80 kišnih sati, 65% je bilo najavljeno. Od najavljenih kišnih sati, 43% je ostalo suvo. Drugi dan (24–47 h) ima nešto veće greške. Temperatura je tada na nivou modela (0,90 prema 0,88 °C).</p>
 	<p>Vjetar, udari i pritisak i dalje imaju veću grešku nego na testu pri treniranju (0,28 m/s, 0,54 m/s i 0,23 hPa).</p>
+	<h3 id="model-v8">Dopuna 22. decembra: model v8</h3>
+	<p>Korekcija je ponovo trenirana, sa podacima do 21. decembra. Ovo je prvi model koji je učio na ispravljenim ljetnim satima. Open-Meteo sve sate u jednom preuzimanju računa po vremenu koje važi na dan preuzimanja, pa su ljetne prognoze preuzete zimi bile upisane sat ranije. Model v7 je učio na njima.</p>
+	<p>Uz XGBoost sada radi i LightGBM, a korekcija spaja njihove rezultate. Model za sunčevo zračenje uči samo na dnevnim satima.</p>
+	<p>Greška za v8 je mjerena od marta ili aprila (zavisno od veličine) do 21. decembra 2026, a za v7 od kraja februara do 11. novembra, pa poređenje nije sasvim isto. Zato uz grešku i ovdje stoji koliko je korekcija bolja od najboljeg pojedinačnog modela na istom periodu.</p>
+	<div class="table-wrap">
+	<table>
+		<thead>
+			<tr><th>Veličina</th><th>Greška (MAE)</th><th>Bolje od najboljeg modela</th></tr>
+		</thead>
+		<tbody>
+			<tr><td>Temperatura</td><td class="change">0,84 → 0,74 °C</td><td class="change">39% → 48%</td></tr>
+			<tr><td>Tačka rose</td><td class="change">1,19 → 1,12 °C</td><td class="change">37% → 41%</td></tr>
+			<tr><td>Vlažnost</td><td class="change">5,7 → 5,5%</td><td class="change">42% → 44%</td></tr>
+			<tr><td>Vjetar</td><td class="change">0,28 → 0,29 m/s</td><td class="change">54% → 56%</td></tr>
+			<tr><td>Udari vjetra</td><td class="change">0,54 → 0,57 m/s</td><td class="change">60% → 64%</td></tr>
+			<tr><td>Pritisak</td><td class="change">0,23 → 0,27 hPa</td><td class="change">64% → 57%</td></tr>
+			<tr><td>Sunčevo zračenje</td><td class="change">33 → 21 W/m²</td><td class="change">45% → 65%</td></tr>
+			<tr><td>Oblačnost</td><td class="change">12,1 → 11,3%</td><td class="change">39% → 43%</td></tr>
+		</tbody>
+	</table>
+	</div>
+	<p>Vjetar i udari imaju nešto veću grešku nego u v7. Na tom periodu su više griješili i sami modeli, a korekcija je u odnosu na njih bolja nego u v7. Pritisak je jedini lošiji.</p>
+	<p>Satna odluka o kiši je otprilike ista kao u v7, sa indeksom uspjeha oko 0,48. Početak kiše je tačniji: unutar sata pogodi 56% početaka umjesto 53%, a unutar tri sata 81% umjesto 77%. Lažnih najava početka je 11% umjesto 8%.</p>
 	<h3>O otvaranju koda</h3>
 	<p>Repozitorijum je već neko vrijeme javan, što sam tretirao kao isto što i otvoreni kod. Nije. Nema licence, a pod podrazumijevanim autorskim pravom to znači da niko ne smije legalno koristiti, mijenjati ni redistribuirati ništa od toga. Svi mogu da čitaju, a niko ne može da gradi, što je blizu najgoreg od oba aranžmana.</p>
 	<p>Namjeravam to da ispravim, i razlog je direktno vezan za sve gore. Ova evaluacija je bila moguća zato što su izlazi arhivirani i uporedivi. Jedna stanica u Budvi je uzorak od jedan. Zanimljivo pitanje nije da li ovaj pipeline radi ovdje, nego da li obrazac važi šire: da li korekcija grubog globalnog modela donosi velik dobitak na sistematskim veličinama i gubi na konvektivnim padavinama i na drugim priobalnim lokacijama slične geografije. Na to ne mogu odgovoriti sam, niti moram.</p>
