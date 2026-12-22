@@ -16,6 +16,7 @@ from advanced_model_analysis import (
     LAT, LON, BASE_URL, OBS_CSV,
     load_observed, categorize_weather_conditions,
 )
+from openmeteo_client import local_hours
 
 MODELS = {
     "ARPEGE_EUROPE": "arpege_europe",
@@ -64,7 +65,7 @@ def fetch_range(model_id, start_date, end_date):
         if "hourly" not in data:
             return None
         h = data["hourly"]
-        cols = {"datetime": pd.to_datetime(h["time"])}
+        cols = {"datetime": local_hours(data)}
         for v in HOURLY_VARS:
             if v in h:
                 cols[f"{v}_model"] = h[v]

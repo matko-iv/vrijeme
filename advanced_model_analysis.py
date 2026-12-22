@@ -11,6 +11,8 @@ import time
 import json
 import os
 
+from openmeteo_client import local_hours
+
 LAT, LON = 42.2864, 18.84  # same point as forecast_48h_v3
 OBS_CSV = os.path.join(os.path.dirname(os.path.abspath(__file__)), "wu_data", "merged_observations.csv")
 
@@ -244,7 +246,7 @@ def fetch_model_series(model_name, model_id):
 
     hourly = data["hourly"]
 
-    df_data = {"datetime": pd.to_datetime(hourly["time"])}
+    df_data = {"datetime": local_hours(data)}
 
     for var in hourly_vars:
         if var in hourly:

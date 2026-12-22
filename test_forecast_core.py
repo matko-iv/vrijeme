@@ -984,6 +984,29 @@ class PipelineUpgradeTests(unittest.TestCase):
         self.assertTrue(set(fc.STABILITY_VARS) <= set(fc.HOURLY_VARS))
         self.assertTrue(set(fetch_aux_history.STAB_MODELS) == set(fc.RAIN_OCC_STAB_MODELS))
 
+    def test_open_meteo_hours_become_real_local_time(self):
+        # A July day downloaded in winter arrives labelled UTC+1; Budva is UTC+2.
+        from openmeteo_client import hourly_frame
+        payload = {'utc_offset_seconds': 3600, 'hourly': {
+            'time': ['2025-07-01T12:00', '2025-01-10T12:00'], 'x': [1, 2]}}
+        got = hourly_frame(payload, {'x': 'x'})['datetime']
+        self.assertEqual(list(got), [pd.Timestamp('2025-07-01 13:00'),
+                                     pd.Timestamp('2025-01-10 12:00')])
+
+    def test_archive_summer_hours_match_the_sun(self):
+        # Solar noon in Budva is about 12:50 in summer time and 11:50 in winter time.
+        archive = pd.read_csv(os.path.join(fc.BASE_DIR, 'budva_GFS_SEAMLESS_detailed.csv'),
+                              usecols=['datetime', 'shortwave_radiation_model'],
+                              parse_dates=['datetime']).dropna()
+        # a row holds the mean of the hour before it
+        middle = archive['datetime'].dt.hour - 0.5
+        sun = archive['shortwave_radiation_model']
+        for months, noon in (((6, 7), 12.83), ((11, 12), 11.6)):
+            for year in (2023, 2024, 2025, 2026):
+                m = (archive['datetime'].dt.year == year) & archive['datetime'].dt.month.isin(months)
+                self.assertAlmostEqual((middle[m] * sun[m]).sum() / sun[m].sum(), noon, delta=0.35,
+                                       msg=f'{year} {months}')
+
     def test_merge_new_wins_drops_stale_tail(self):
         from openmeteo_client import merge_new_wins
         t = pd.date_range('2026-02-10', periods=5, freq='D')

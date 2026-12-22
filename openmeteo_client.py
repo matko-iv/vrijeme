@@ -79,12 +79,23 @@ def periods(start, end, months):
     return out
 
 
+def local_hours(payload):
+    """``hourly.time`` as real Europe/Podgorica wall time.
+
+    Open-Meteo labels a whole response with one UTC offset, the one in force on
+    the day of the request. Summers downloaded in winter came back an hour
+    early against the station, so the labels are rebuilt from UTC here."""
+    offset = pd.Timedelta(seconds=payload.get("utc_offset_seconds") or 0)
+    utc = pd.DatetimeIndex(pd.to_datetime(payload["hourly"]["time"])) - offset
+    return utc.tz_localize("UTC").tz_convert(TIMEZONE).tz_localize(None)
+
+
 def hourly_frame(payload, rename):
     """Open-Meteo ``hourly`` block -> DataFrame with ``datetime`` + renamed columns."""
     h = (payload or {}).get("hourly") or {}
     if "time" not in h:
         return None
-    df = pd.DataFrame({"datetime": pd.to_datetime(h["time"])})
+    df = pd.DataFrame({"datetime": local_hours(payload)})
     for src, dst in rename.items():
         if src in h:
             df[dst] = pd.to_numeric(pd.Series(h[src]), errors="coerce")
