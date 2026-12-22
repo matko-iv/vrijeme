@@ -66,6 +66,8 @@ jobs:
           python test_narrative_variants.py
           node test_nowcast_hourly.js
           node test_dhmz_radar.js
+          node test_station_correction.js
+          node test_rain_hints.js
 
       - name: Run forecast pipeline (skip training)
         env:

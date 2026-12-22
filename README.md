@@ -31,6 +31,9 @@ mjerenja i objavljuje JSON koji pokreće web stranicu.
    najbliža kiša. vrijeme.hr ne dozvoljava CORS, pa sliku služi Cloudflare
    Worker `cloudflare/dhmz_radar_proxy.js` (URL je u `DHMZ_PROXY_URL`). Ako ni
    on ne radi, linija kaže da nema svježih podataka.
+   Isti Worker na `/station` vraća zadnje mjerenje stanice IBUDVA5. Stranica
+   njime koriguje temperaturu, vlažnost, vjetar i pritisak za narednih par sati
+   i šansu za kišu u tekućem i narednom satu.
 
 ## Modeli
 
@@ -90,6 +93,8 @@ python test_narrative_variants.py
 node test_nowcast_hourly.js                # SKALA NOWCAST gating u docs/forecast.html
 node test_daily_conditions.js              # Usklađenost dnevnih ikonica, opisa i narativa
 node test_dhmz_radar.js                    # DHMZ radar sken u docs/forecast.html
+node test_station_correction.js            # korekcija prema stanici IBUDVA5 + /station na Workeru
+node test_rain_hints.js                    # napomene o nesigurnoj kiši ispod satne prognoze
 ```
 
 ## GPU trening

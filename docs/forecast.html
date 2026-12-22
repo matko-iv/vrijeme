@@ -184,6 +184,12 @@
             margin-bottom: 4px;
         }
 
+        .current-weather .cw-station {
+            font-size: 13px;
+            color: #586069;
+            margin-top: 4px;
+        }
+
         .current-weather .cw-temp {
             font-size: 48px;
             font-weight: 700;
@@ -901,6 +907,9 @@
         .page-intro { color: #586069; margin-bottom: 12px; }
         .release-note { font-size: 13px; color: #6a737d; margin-bottom: 6px; }
         .forecast-note { font-size: 14px; color: #586069; }
+        .rain-hints { margin: -12px 0 32px; }
+        .rain-hints p { margin: 0 0 6px; color: #586069; }
+        .rain-hints:empty { display: none; }
         .day-condition { display: flex; align-items: center; gap: 8px; margin: 4px 0 8px; }
         .day-condition img { flex-shrink: 0; }
         .detail-label { color: #586069; }
@@ -1031,6 +1040,8 @@ function weatherIcon(key, size) {
     const file = ICON_MAP[key] || ICON_MAP.clear_day;
     return `<img src="${ICON_CDN}${file}" width="${size}" height="${size}" alt="" style="vertical-align:middle" loading="lazy">`;
 }
+
+const WMO_DESCS = {0:'Vedro',1:'Pretežno vedro',2:'Djelimično oblačno',3:'Oblačno',45:'Magla',48:'Magla',51:'Sitna kiša',53:'Sitna kiša, umjerena',55:'Sitna kiša, jaka',61:'Slaba kiša',63:'Kiša',65:'Jaka kiša',71:'Snijeg',73:'Snijeg',75:'Jak snijeg',80:'Pljuskovi',81:'Pljuskovi',82:'Jaki pljuskovi',95:'Grmljavina',96:'Grmljavina',99:'Grmljavina'};
 
 function getWeatherIcon(code, hour) {
     const isNight = hour < 6 || hour >= 20;
@@ -1253,37 +1264,110 @@ function cellIsCurrentHour(datetime) {
     return !isNaN(t) && Date.now() - t >= 0 && Date.now() - t < 3600000;
 }
 
+// Hints under the hourly strip for hours at 30-60%. In two years of held-out chances
+// (to Dec 2026), 1-3 such hours on their own got rain in 47% of same-day and 37% of
+// day-ahead cases; 4 or more in a row got it in 68% and 78%.
+// cells: { datetime, pop, rain }, pop = 1 once rain is measured or seen by the nowcast,
+// rain = the cell shows rain.
+const UNSURE_RAIN_POP = 0.3;
+const SHORT_RAIN_HOURS = 3;
+
+function rainHints(cells, nowMs) {
+    const left = cells.filter(c => Date.parse(c.datetime) + 3600000 > nowMs);
+    const found = { short: [], long: [] };
+    for (let a = 0; a < left.length; a++) {
+        let z = a;
+        while (z < left.length && left[z].pop >= UNSURE_RAIN_POP) z++;
+        const run = left.slice(a, z);
+        a = z;
+        if (!run.some(c => c.rain)) continue;
+        const unsure = run.filter(c => Math.round(c.pop * 100) < Math.round(POSSIBLE_RAIN_POP * 100)).length;
+        // hours already wet are not a guess any more, so the span starts after them
+        const span = run.slice(run.findIndex(c => c.pop < 1));
+        if (run.length > SHORT_RAIN_HOURS) {
+            if (unsure > run.length / 2) found.long.push(span);
+        } else if (unsure === run.length && z < left.length) {     // z at the end: length unknown
+            found.short.push(span);
+        }
+    }
+    const today = new Date(nowMs).setHours(0, 0, 0, 0);
+    const spans = runs => {
+        let last = null;
+        const texts = runs.map(run => {
+            const start = new Date(run[0].datetime);
+            const ahead = Math.round((new Date(start).setHours(0, 0, 0, 0) - today) / 86400000);
+            const day = ahead === last ? '' : (['danas ', 'sjutra ', 'preksjutra '][ahead] || '');
+            last = ahead;
+            return `${day}od ${start.getHours()} do ${new Date(run[run.length - 1].datetime).getHours() + 1} h`;
+        });
+        const text = texts.length > 1 ? texts.slice(0, -1).join(', ') + ' i ' + texts[texts.length - 1] : texts[0];
+        return text[0].toUpperCase() + text.slice(1);
+    };
+    return [[found.long, 'kiša je vjerovatna, ali tačan sat nije siguran.'],
+            [found.short, 'moguća je kratka kiša, ali može i da ostane suvo.']]
+        .filter(([runs]) => runs.length)
+        .sort(([a], [b]) => Date.parse(a[0][0].datetime) - Date.parse(b[0][0].datetime))
+        .map(([runs, text]) => `${spans(runs)} ${text}`);
+}
+
 // Re-skin the current-weather icon + every hourly cell the nowcast horizon covers.
 function applyRadarGating() {
     const imminent = nowcastImminent();
     const imminentCode = imminent ? nowcastImminentCode() : null;
+    const gauge = stationRain(forecastData && forecastData.hourly_forecast, stationState, Date.now());
+    const gaugeWet = stationRainingNow(stationState, Date.now());
+    const gaugeCode = gaugeWet ? nowcastIntensityCode(stationState.rain_mm.last_10min * 6) : 0;
+    // The nowcast wins, and a dry gauge does not cancel rain the radar sees close by.
+    const gaugeFor = datetime => {
+        const b = nowcastHour(nowcastState, datetime);
+        if (nowcastFresh(nowcastState) && nowcastHasPeaks(b)) return null;
+        const g = gauge[datetime] || null;
+        if (g && g.pop < GAUGE_RAIN_POP && g.measured < 0.2 && radarFresh(radarState)) {
+            const near = radarState.bestRain && radarState.bestRain.km != null && radarState.bestRain.km <= 20;
+            if (radarState.rainAtLocation || (near && !cellIsCurrentHour(datetime))) return null;
+        }
+        return g;
+    };
     const box = document.getElementById('cwIconBox');
     if (box) {
-        const code = +box.dataset.code;
         const cloud = box.dataset.cloud === '' ? null : +box.dataset.cloud;
+        const code = gaugeCell({ code: +box.dataset.code }, cloud, gaugeFor(box.dataset.datetime)).code;
         const hour = +box.dataset.hour;
         let code0 = gatedCode(code, cloud, box.dataset.datetime, true);
         if (imminent && wcSeverity(code0) === 0) code0 = imminentCode;  // DGMR: raining NOW -> force rain
+        if (gaugeWet && wcSeverity(code0) < wcSeverity(gaugeCode)) code0 = gaugeCode;
         box.innerHTML = weatherIcon(getWeatherIcon(code0, hour), 96);
+        const desc = document.querySelector('.current-weather .cw-desc');
+        if (desc) desc.textContent = WMO_DESCS[code0] || desc.textContent;
     }
+    const hintCells = [];
     document.querySelectorAll('.hourly-cell[data-code]').forEach(cell => {
         const isNow = cellIsCurrentHour(cell.dataset.datetime);
         cell.classList.toggle('is-now', isNow);
         const hour = +cell.dataset.hour;
-        const code = +cell.dataset.code;
         const cloud = cell.dataset.cloud === '' ? null : +cell.dataset.cloud;
+        const popAttr = cell.dataset.pop;
+        const fixed = gaugeCell({ code: +cell.dataset.code, mm: parseFloat(cell.dataset.mm),
+                                  pop: popAttr == null || popAttr === '' ? null : parseFloat(popAttr) },
+                                cloud, gaugeFor(cell.dataset.datetime));
+        const code = fixed.code;
         const bucket = nowcastHour(nowcastState, cell.dataset.datetime);
         const iconEl = cell.querySelector('.h-icon');
         let cellCode = gateWeatherCode(code, cloud, bucket, isNow, radarState);
         if (imminent && isNow && wcSeverity(cellCode) === 0) cellCode = imminentCode;  // raining NOW -> force rain
+        if (gaugeWet && isNow && wcSeverity(cellCode) < wcSeverity(gaugeCode)) cellCode = gaugeCode;
         // SKALA NOWCAST mm override: over its ~80 min horizon the DGMR forecast is more
         // accurate than the NWP precipitation, so replace the mm of the hours it covers.
         const rainEl = cell.querySelector('.h-rain');
         const popEl = cell.querySelector('.h-pop');
         const mm = nowcastCellMm(bucket, isNow);
-        const popAttr = cell.dataset.pop;
-        const parts = rainCellParts(parseFloat(cell.dataset.mm),
-                                    popAttr == null || popAttr === '' ? null : parseFloat(popAttr));
+        const parts = rainCellParts(fixed.mm, fixed.pop);
+        const wet = fixed.title || (isNow && (gaugeWet || imminent)) || (mm != null && mm > 0.05);
+        hintCells.push({ datetime: cell.dataset.datetime, rain: wcSeverity(cellCode) > 0,
+                         pop: wet ? 1 : mm != null ? 0 : fixed.pop });
+        if (fixed.title) parts.title = fixed.title;
+        // Rain only the gauge expects has no model amount, so the cell shows the chance alone.
+        if (!parts.rain && fixed.pop >= GAUGE_RAIN_POP) parts.pop = `moguća ${Math.round(fixed.pop * 100)}%`;
         // Dim only the model's own uncertain rain: not when SKALA supplies the mm or
         // upgraded the code (rain is falling or about to), nor once it stripped the rain.
         const possible = parts.possible && mm == null && wcSeverity(cellCode) > 0
@@ -1309,6 +1393,14 @@ function applyRadarGating() {
             if (popEl) popEl.textContent = parts.pop;
         }
     });
+    const hintBox = document.getElementById('rainHints');
+    if (hintBox) {
+        hintBox.replaceChildren(...rainHints(hintCells, Date.now()).map(text => {
+            const p = document.createElement('p');
+            p.textContent = text;
+            return p;
+        }));
+    }
 }
 
 function dailyIconKey(iconField) {
@@ -2674,6 +2766,7 @@ async function loadForecast() {
         render(forecastData);
         renderStatusLine();
         applyRadarGating();
+        refreshStation();                // async; corrects the next hours when it arrives
         fetchUv();                       // async; reveals the UV row only when UV > 7
     } catch(e) {
         document.getElementById('app').innerHTML =
@@ -2740,12 +2833,11 @@ function render(data) {
     const currentData = data.hourly_forecast.find(h => h.hour === currentHour) || data.hourly_forecast[0];
     const currentIdx = data.hourly_forecast.indexOf(currentData);
     if (currentData) {
-        const wmoDescs = {0:'Vedro',1:'Pretežno vedro',2:'Djelimično oblačno',3:'Oblačno',45:'Magla',48:'Magla',51:'Sitna kiša',53:'Sitna kiša, umjerena',55:'Sitna kiša, jaka',61:'Slaba kiša',63:'Kiša',65:'Jaka kiša',71:'Snijeg',73:'Snijeg',75:'Jak snijeg',80:'Pljuskovi',81:'Pljuskovi',82:'Jaki pljuskovi',95:'Grmljavina',96:'Grmljavina',99:'Grmljavina'};
         // SKALA gate: the near-term icon must agree with the radar (rain) and the
         // satellite (sky) — see gatedCode().
         const cwCode = gatedCode(currentData.weather_code, currentData.cloud_cover, currentData.datetime, true);
         const cwIcon = getWeatherIcon(cwCode, currentData.hour);
-        const cwDesc = wmoDescs[cwCode] || 'Vedro';
+        const cwDesc = WMO_DESCS[cwCode] || 'Vedro';
         const gatedDryNow = isRainCode(currentData.weather_code) && !isRainCode(cwCode);
 
         // Compute warnings against the full 48h horizon. Active = covers current hour.
@@ -2778,12 +2870,13 @@ function render(data) {
             <div class="cw-icon" id="cwIconBox" data-code="${currentData.weather_code}" data-cloud="${currentData.cloud_cover != null ? currentData.cloud_cover : ''}" data-hour="${currentData.hour}" data-datetime="${currentData.datetime || ''}">${weatherIcon(cwIcon, 96)}</div>
             <div class="cw-main">
                 <div class="cw-label">${String(currentHour).padStart(2,'0')}:00h</div>
-                <div class="cw-temp">${currentData.temperature_2m.toFixed(1)}°C</div>
+                <div class="cw-temp" id="cwTemp">${currentData.temperature_2m.toFixed(1)}°C</div>
                 <div class="cw-desc">${cwDesc}</div>
+                <div class="cw-station" id="cwStation" data-datetime="${currentData.datetime || ''}" style="display:none"></div>
                 <div class="cw-details">
-                    <div class="cw-detail">${weatherIcon('wind', 20)} <span>${windArrow(currentData.wind_direction_10m)} ${currentData.wind_speed_10m.toFixed(1)} m/s ${windDirText(currentData.wind_direction_10m)}</span></div>
-                    <div class="cw-detail">${weatherIcon('humidity', 20)} <span>${Math.round(currentData.relative_humidity_2m)}%</span></div>
-                    <div class="cw-detail"><img src="${ICON_CDN}barometer.svg" width="20" height="20" style="vertical-align:middle"> <span>${currentData.pressure_msl.toFixed(0)} hPa</span></div>
+                    <div class="cw-detail">${weatherIcon('wind', 20)} <span>${windArrow(currentData.wind_direction_10m)} <span id="cwWind">${currentData.wind_speed_10m.toFixed(1)}</span> m/s ${windDirText(currentData.wind_direction_10m)}</span></div>
+                    <div class="cw-detail">${weatherIcon('humidity', 20)} <span><span id="cwHumidity">${Math.round(currentData.relative_humidity_2m)}</span>%</span></div>
+                    <div class="cw-detail"><img src="${ICON_CDN}barometer.svg" width="20" height="20" style="vertical-align:middle"> <span><span id="cwPressure">${currentData.pressure_msl.toFixed(0)}</span> hPa</span></div>
                     ${(function() {
                         const p = rainCellParts(currentData.precipitation, currentData.precipitation_pop);
                         if (!p.rain || gatedDryNow) return '';
@@ -2836,11 +2929,11 @@ function render(data) {
             <span class="h-temp">${t}</span>
             <span class="h-rain"${parts.title ? ` title="${parts.title}"` : ''}>${parts.rain}</span>
             <span class="h-pop">${parts.pop}</span>
-            <span class="h-wind"${gustWarn ? ` title="P(udar > 17 m/s) = ${Math.round(h.p_gust_gt17 * 100)}%"` : ''}>${wind ? windArrow(h.wind_direction_10m) + ' ' + wind + ' m/s' + (gustWarn ? ' ⚠' : '') : ''}</span>
+            <span class="h-wind"${gustWarn ? ` title="P(udar > 17 m/s) = ${Math.round(h.p_gust_gt17 * 100)}%"` : ''}>${wind ? windArrow(h.wind_direction_10m) + ' <span class="h-wind-speed">' + wind + '</span> m/s' + (gustWarn ? ' ⚠' : '') : ''}</span>
             <span class="h-uv" style="display:none"></span>
         </div>`;
     });
-    html += '</div></div>';
+    html += '</div></div><div id="rainHints" class="forecast-note rain-hints"></div>';
 
     // ECC-scenario window probabilities (temporally coherent PoP)
     if (data.precip_scenarios) {
@@ -3634,6 +3727,151 @@ async function fetchDhmzState() {
     return null;
 }
 
+// ---- Station correction of the next hours ----
+// The forecast is hours old when it is read, so the page compares it with what
+// IBUDVA5 measures now and carries the difference forward, fading it with lead time.
+// Weights were fitted on the forecasts published 19 Aug - 12 Nov 2026 and scored on
+// those published until 21 Dec: temperature error -33% one hour ahead, -11% at two
+// hours, no change from about four. Rain is corrected apart, see stationRain().
+const STATION_URL = DHMZ_PROXY_URL + '/station';
+const STATION_MAX_AGE_MIN = 20;
+const STATION_FADE = {           // share kept at lead 0, e-folding hours, largest believable error
+    temperature_2m:       { keep: 1.00, tau: 2.5, max: 6 },
+    relative_humidity_2m: { keep: 0.95, tau: 6,   max: 35 },
+    wind_speed_10m:       { keep: 0.45, tau: 2,   max: 8 },
+    pressure_msl:         { keep: 0.75, tau: 5,   max: 6 },
+};
+let stationState = null;
+
+function stationWeight(fade, leadH) {
+    if (leadH < -0.5 || leadH >= 8) return 0;
+    return fade.keep * Math.exp(-Math.max(leadH, 0) / fade.tau) * Math.min(1, (8 - leadH) / 2);
+}
+
+// { datetime: { variable: corrected value } } for the hours the reading reaches.
+// Both clocks are Budva local time, so they are compared as plain wall time and the
+// visitor's own timezone does not matter.
+function stationCorrections(hours, st, nowMs) {
+    const out = {};
+    if (!st || !st.epoch || !st.local_time) return out;
+    if (Math.abs(nowMs / 60000 - st.epoch / 60) > STATION_MAX_AGE_MIN) return out;
+    const wall = s => Date.parse(String(s).slice(0, 19) + 'Z');
+    const obs = wall(st.local_time);
+    for (const [name, fade] of Object.entries(STATION_FADE)) {
+        if (!Number.isFinite(st[name])) continue;
+        // An hourly value describes the whole hour, so it sits at half past.
+        const pts = (hours || []).filter(h => h.datetime && Number.isFinite(h[name]))
+            .map(h => ({ key: h.datetime, v: h[name], lead: (wall(h.datetime) - obs) / 3600000 + 0.5 }));
+        const next = pts.findIndex(p => p.lead >= 0);
+        if (next < 0 || pts[next].lead > 1) continue;     // the forecast does not cover this moment
+        const b = pts[next], a = next > 0 ? pts[next - 1] : b;
+        const now = a === b ? b.v : a.v + (b.v - a.v) * (0 - a.lead) / (b.lead - a.lead);
+        const err = st[name] - now;
+        if (Math.abs(err) > fade.max) continue;           // more likely a sensor fault
+        for (const p of pts) {
+            const w = stationWeight(fade, p.lead);
+            if (!w) continue;
+            let v = p.v + w * err;
+            if (name === 'wind_speed_10m') v = Math.max(0, v);
+            if (name === 'relative_humidity_2m') v = Math.min(100, Math.max(0, v));
+            (out[p.key] = out[p.key] || {})[name] = v;
+        }
+    }
+    return out;
+}
+
+// The rain chance of this hour and the next, given what the gauge caught lately.
+// Logistic fits on 26 months of held-out chances (Jun 2024 - Aug 2026), scored on the
+// forecasts published 19 Aug - 21 Dec 2026: Brier -27% for the rest of this hour, -6%
+// for the next one. Beyond that the gauge added nothing.
+const GAUGE_FITS = [
+    { base: -2.535, p: 0.369, wet60: 1.704, wet20: 1.699, amount: 0.550, dry: 0.489, wet180: 0.374, left: 0.916 },
+    { base: -1.405, p: 0.636, wet60: 1.197, wet20: 0.984, amount: 0.095, dry: 0.311, wet180: 0.173, left: 0 },
+];
+const GAUGE_RAIN_POP = 0.34;     // shown as rain from here up: best hit score in the same fit
+
+// { datetime: { pop, measured } }; measured = mm already caught in that hour
+function stationRain(hours, st, nowMs) {
+    const out = {};
+    const r = st && st.rain_mm;
+    if (!r || !st.local_time || Math.abs(nowMs / 60000 - st.epoch / 60) > STATION_MAX_AGE_MIN) return out;
+    const obsHour = Date.parse(st.local_time.slice(0, 13) + ':00:00Z');
+    const left = Math.max(10, 60 - Number(st.local_time.slice(14, 16))) / 60;
+    const cells = GAUGE_FITS.map((_, lead) =>
+        (hours || []).find(h => Date.parse(String(h.datetime).slice(0, 19) + 'Z') === obsHour + lead * 3600000));
+    const logit = p => { const q = Math.min(0.98, Math.max(0.005, p)); return Math.log(q / (1 - q)); };
+    if (!cells[0] || cells[0].precipitation_pop == null) return out;
+    GAUGE_FITS.forEach((f, lead) => {
+        const h = cells[lead];
+        if (!h || h.precipitation_pop == null) return;
+        const z = f.base + f.p * logit(h.precipitation_pop)
+            + (r.last_60min > 0 ? f.wet60 : f.dry * (logit(cells[0].precipitation_pop) + 3))
+            + (r.last_20min > 0 ? f.wet20 : 0) + f.amount * Math.log1p(r.last_60min)
+            + (r.last_180min > 0 ? f.wet180 : 0) + f.left * Math.log(left);
+        out[h.datetime] = { pop: 1 / (1 + Math.exp(-z)), measured: lead === 0 ? r.this_hour : 0 };
+    });
+    return out;
+}
+
+// Two gauge tips in 10 min: 88% of the time the next one follows within 15 min.
+function stationRainingNow(st, nowMs) {
+    return !!(st && st.rain_mm && st.rain_mm.last_10min > 0.3
+              && Math.abs(nowMs / 60000 - st.epoch / 60) <= STATION_MAX_AGE_MIN);
+}
+
+// A cell's model { code, mm, pop } after the gauge correction g.
+function gaugeCell(cell, cloud, g) {
+    if (!g) return cell;
+    if (g.measured >= 0.2) {
+        return { code: wcSeverity(cell.code) ? cell.code : 61, mm: Math.max(cell.mm || 0, g.measured), pop: null,
+                 title: `Stanica IBUDVA5 je u ovom satu izmjerila ${g.measured.toFixed(1)} mm.` };
+    }
+    if (g.pop >= GAUGE_RAIN_POP) {
+        return { code: wcSeverity(cell.code) ? cell.code : 61, mm: cell.mm, pop: g.pop };
+    }
+    if (cell.code >= 95) return cell;              // a thunderstorm warning stays
+    return { code: isRainCode(cell.code) ? cloudToCode(cloud) : cell.code, mm: 0, pop: g.pop };
+}
+
+// Writes the corrected numbers, or the forecast's own once the reading is too old.
+function applyStationCorrection() {
+    if (!forecastData) return;
+    const hours = forecastData.hourly_forecast || [];
+    const fixed = stationCorrections(hours, stationState, Date.now());
+    const value = (h, name) => fixed[h.datetime] && fixed[h.datetime][name] != null
+        ? fixed[h.datetime][name] : h[name];
+    const byTime = {};
+    hours.forEach(h => { byTime[h.datetime] = h; });
+    const put = (el, v, digits, unit) => { if (el && v != null) el.textContent = v.toFixed(digits) + unit; };
+    document.querySelectorAll('.hourly-cell[data-datetime]').forEach(cell => {
+        const h = byTime[cell.dataset.datetime];
+        if (!h) return;
+        const t = value(h, 'temperature_2m');
+        if (t != null) cell.querySelector('.h-temp').textContent = Math.round(t) + '°';
+        put(cell.querySelector('.h-wind-speed'), value(h, 'wind_speed_10m'), 1, '');
+    });
+    const line = document.getElementById('cwStation');
+    const h = line && byTime[line.dataset.datetime];
+    if (!h) return;
+    put(document.getElementById('cwTemp'), value(h, 'temperature_2m'), 1, '°C');
+    put(document.getElementById('cwWind'), value(h, 'wind_speed_10m'), 1, '');
+    put(document.getElementById('cwHumidity'), value(h, 'relative_humidity_2m'), 0, '');
+    put(document.getElementById('cwPressure'), value(h, 'pressure_msl'), 0, '');
+    line.style.display = fixed[h.datetime] ? '' : 'none';
+    if (fixed[h.datetime]) {
+        line.textContent = 'Podešeno prema stanici IBUDVA5 u ' + stationState.local_time.slice(11, 16);
+    }
+}
+
+async function refreshStation() {
+    try {
+        const r = await fetch(STATION_URL, { cache: 'no-store' });
+        if (r.ok) stationState = await r.json();
+    } catch (e) { /* keep the last reading; it expires by its own age */ }
+    applyStationCorrection();
+    applyRadarGating();
+}
+
 // SKALA NOWCAST status (budva-radar repo): the DGMR rain forecast for Budva.
 const NOWCAST_STATUS_URLS = [
     'https://pub-3d539da10a4c4aa8a3f0048f8dcb067c.r2.dev/nowcast_status.json',  // R2 (instant)
@@ -3879,6 +4117,7 @@ function renderRadarStatusLine(state) {
 
 // Radar se osvježava svake 2 min; inicijalno gejtovanje radi loadForecast().
 setInterval(refreshRadar, 120000);
+setInterval(refreshStation, 180000);
 </script>
 
 </body>

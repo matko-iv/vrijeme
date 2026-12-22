@@ -2,18 +2,42 @@
 // docs/forecast.html can read its pixels in the browser. vrijeme.hr itself does
 // not send Access-Control-Allow-Origin.
 //
+// /station returns the latest IBUDVA5 reading as JSON: the mean of the 5-min
+// records from its last 15 minutes, and what its rain gauge caught in the last 10,
+// 20, 60 and 180 minutes. forecast.html corrects the next hours with it.
+//
+// Every 10 min the cron starts the SKALA nowcast on GitHub (budva-radar, workflow
+// nowcast.yml) when a weather model expects rain near Budva. It needs the secret
+// GITHUB_TOKEN: a fine-grained token for budva-radar with "Actions: read and write".
+//
 // Deploy: npx wrangler deploy cloudflare/dhmz_radar_proxy.js --name dhmz-radar
-//             --compatibility-date 2026-10-01
+//             --compatibility-date 2026-10-01 --triggers "*/10 * * * *"
 // DHMZ_PROXY_URL in docs/forecast.html holds its URL. Nothing to run afterwards;
 // the free plan covers 100k requests a day.
 
 const SOURCE = 'https://vrijeme.hr/uljenje-stat.png';
 
+const STATION_API = 'https://api.weather.com/v2/pws/';
+// Key of the wunderground.com front end, the same one wu_scraper.py uses. If it
+// stops working, set a WU_API_KEY secret on the Worker.
+const WU_WEB_KEY = '6532d6454b8aa370768e63d6ba5a832e';
+const STATION_WINDOW_S = 15 * 60;
+
+const NOWCAST_WORKFLOW = 'https://api.github.com/repos/matko-iv/budva-radar/actions/workflows/nowcast.yml';
+const BUDVA = { lat: 42.2864, lon: 18.84 };
+// Rain is near when any model has this much in one hour, from the past hour to three
+// hours ahead, at Budva or 35 km around it. On the 2026 summer radar log that was on
+// 31% of the time and missed none of the rain.
+const RAIN_MODELS = 'icon_seamless,ecmwf_ifs025,gfs_seamless,italia_meteo_arpae_icon_2i,meteofrance_seamless';
+const RAIN_NEAR_KM = 35;
+const RAIN_NEAR_MM = 0.3;
+
 export default {
-    async fetch(request) {
+    async fetch(request, env) {
         if (request.method === 'OPTIONS') {
             return new Response(null, { headers: corsHeaders() });
         }
+        if (new URL(request.url).pathname === '/station') return stationResponse(env);
         // Cache at the edge for a minute: DHMZ updates every 5-10 min, and every
         // visitor of the page then shares one upstream request.
         const upstream = await fetch(SOURCE, {
@@ -33,7 +57,146 @@ export default {
         }
         return new Response(upstream.body, { status: upstream.status, headers });
     },
+
+    async scheduled(event, env) {
+        if (await rainNear()) await startNowcast(env);
+    },
 };
+
+async function startNowcast(env) {
+    const r = await fetch(`${NOWCAST_WORKFLOW}/dispatches`, {
+        method: 'POST',
+        headers: {
+            'Accept': 'application/vnd.github+json',
+            'Authorization': `Bearer ${env.GITHUB_TOKEN}`,
+            'User-Agent': 'dhmz-radar-worker',
+        },
+        body: JSON.stringify({ ref: 'main' }),
+    });
+    // Thrown, so the failed run shows up in the Worker's cron log.
+    if (!r.ok) throw new Error(`GitHub refused the nowcast run: HTTP ${r.status}`);
+}
+
+// True when the models cannot be read: a needless nowcast is better than a missed one.
+async function rainNear() {
+    const points = [BUDVA];
+    for (let deg = 0; deg < 360; deg += 45) {
+        const a = deg * Math.PI / 180;
+        points.push({
+            lat: BUDVA.lat + RAIN_NEAR_KM * Math.cos(a) / 110.57,
+            lon: BUDVA.lon + RAIN_NEAR_KM * Math.sin(a) / (111.32 * Math.cos(BUDVA.lat * Math.PI / 180)),
+        });
+    }
+    try {
+        const query = new URLSearchParams({
+            latitude: points.map(p => p.lat.toFixed(3)).join(),
+            longitude: points.map(p => p.lon.toFixed(3)).join(),
+            hourly: 'precipitation', models: RAIN_MODELS, forecast_hours: '4', timezone: 'UTC',
+        });
+        const r = await fetch(`https://api.open-meteo.com/v1/forecast?${query}`, {
+            signal: AbortSignal.timeout(10000),
+        });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const amounts = (await r.json()).flatMap(point => Object.entries(point.hourly)
+            .filter(([name]) => name !== 'time').flatMap(([, values]) => values))
+            .filter(Number.isFinite);
+        if (!amounts.length) throw new Error('no values');
+        return Math.max(...amounts) >= RAIN_NEAR_MM;
+    } catch (e) {
+        console.log(`Open-Meteo: ${e.message}, starting the nowcast anyway`);
+        return true;
+    }
+}
+
+async function stationResponse(env) {
+    let reading = null;
+    try {
+        // Today's records start at midnight, so the first hours need yesterday's too.
+        const days = [stationRecords('observations/all/1day', {}, env)];
+        const now = Date.now();
+        if (Number(budvaTime(now).slice(11, 13)) < 3) {
+            const yesterday = budvaTime(now - 12 * 3600000).slice(0, 10).replaceAll('-', '');
+            days.push(stationRecords('history/all', { date: yesterday }, env));
+        }
+        reading = summarizeStation((await Promise.all(days)).flat());
+    } catch (e) { /* answered as unavailable below */ }
+    return new Response(JSON.stringify(reading || { error: 'station unavailable' }), {
+        status: reading ? 200 : 502,
+        headers: {
+            ...corsHeaders(),
+            'Content-Type': 'application/json',
+            'Cache-Control': reading ? 'public, max-age=60' : 'no-store',
+        },
+    });
+}
+
+async function stationRecords(endpoint, extra, env) {
+    try {
+        const query = new URLSearchParams({
+            stationId: 'IBUDVA5', format: 'json', units: 'm', numericPrecision: 'decimal',
+            apiKey: (env && env.WU_API_KEY) || WU_WEB_KEY, ...extra,
+        });
+        // The station reports every 5 min; all visitors share one request per 2 min.
+        const upstream = await fetch(`${STATION_API}${endpoint}?${query}`, {
+            headers: { 'Accept': 'application/json' },
+            signal: AbortSignal.timeout(8000),
+            cf: { cacheEverything: true, cacheTtlByStatus: { '200-299': 120, '300-599': 0 } },
+        });
+        return upstream.status === 200 ? (await upstream.json()).observations || [] : [];
+    } catch (e) {
+        return [];
+    }
+}
+
+// "YYYY-MM-DD HH:MM:SS" in Budva
+function budvaTime(ms) {
+    return new Intl.DateTimeFormat('sv-SE', {
+        timeZone: 'Europe/Podgorica', dateStyle: 'short', timeStyle: 'medium',
+    }).format(ms);
+}
+
+// Rain between records is the rise of the gauge's daily counter, which restarts at
+// midnight. Null when the last hour has too few records to call it dry.
+function gaugeRain(rows) {
+    const last = rows[rows.length - 1];
+    const seen = rows.filter(o => Number.isFinite((o.metric || {}).precipTotal));
+    if (seen.filter(o => last.epoch - o.epoch < 3600).length < 9) return null;
+    const falls = seen.slice(1).map((o, i) => {
+        const before = seen[i], total = o.metric.precipTotal;
+        const sameDay = before.obsTimeLocal.slice(0, 10) === o.obsTimeLocal.slice(0, 10);
+        return { epoch: o.epoch, hour: o.obsTimeLocal.slice(0, 13),
+                 mm: sameDay ? Math.max(0, total - before.metric.precipTotal) : total };
+    });
+    const sum = keep => Math.round(falls.filter(keep).reduce((s, f) => s + f.mm, 0) * 100) / 100;
+    const within = min => sum(f => last.epoch - f.epoch < min * 60);
+    return { last_10min: within(10), last_20min: within(20), last_60min: within(60),
+             last_180min: within(180), this_hour: sum(f => f.hour === last.obsTimeLocal.slice(0, 13)) };
+}
+
+// A sensor that is down reports null, so its field stays null here too.
+export function summarizeStation(observations) {
+    const rows = (observations || []).filter(o => o.epoch && o.obsTimeLocal)
+        .sort((a, b) => a.epoch - b.epoch);
+    if (!rows.length) return null;
+    const last = rows[rows.length - 1];
+    const recent = rows.filter(o => last.epoch - o.epoch < STATION_WINDOW_S);
+    const mean = pick => {
+        const v = recent.map(pick).filter(Number.isFinite);
+        return v.length ? Math.round(v.reduce((s, x) => s + x, 0) / v.length * 100) / 100 : null;
+    };
+    const metric = name => o => (o.metric || {})[name];
+    const kmh = mean(metric('windspeedAvg'));
+    return {
+        station: 'IBUDVA5',
+        epoch: last.epoch,
+        local_time: last.obsTimeLocal.replace(' ', 'T'),
+        temperature_2m: mean(metric('tempAvg')),
+        relative_humidity_2m: mean(o => o.humidityAvg),
+        wind_speed_10m: kmh == null ? null : Math.round(kmh / 3.6 * 100) / 100,
+        pressure_msl: mean(metric('pressureMax')),
+        rain_mm: gaugeRain(rows),
+    };
+}
 
 function corsHeaders() {
     return {
