@@ -1,0 +1,72 @@
+name: Update Coast Rain Nowcast (coast_net_2026)
+
+on:
+  schedule:
+    # Every 30 min, offset from :00/:30 congestion and forecast.yml (:07).
+    - cron: '12,42 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: coast-rain
+  cancel-in-progress: false
+
+jobs:
+  coast-rain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Europe/Podgorica
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Cache pip wheels
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/pip
+          key: coast-rain-pip-v1
+
+      - name: Install lightweight inference dependencies
+        run: pip install --quiet numpy requests h5py onnxruntime
+
+      - name: Cache coast_net_2026 ONNX weights
+        uses: actions/cache@v4
+        with:
+          path: coast_rain/coast_net_2026_fp16.onnx
+          key: coast-net-2026-fp16-v1
+
+      - name: Run deterministic unit tests
+        run: python coast_rain/test_coast_live.py
+
+      - name: Run live coast_net_2026 forecast and log
+        run: python coast_rain/run_coast.py
+
+      - name: Commit and push updated coast forecast
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          cp docs/forecast_data/coast_rain.json "$RUNNER_TEMP/coast_rain.json"
+          cp docs/forecast_data/coast_rain_log.jsonl "$RUNNER_TEMP/coast_rain_log.jsonl"
+          msg="🌧️ Update coast rain $(date +'%Y-%m-%d %H:%M %Z')"
+          for attempt in 1 2 3 4 5; do
+            git fetch -q origin main
+            git reset -q --hard origin/main
+            cp "$RUNNER_TEMP/coast_rain.json" docs/forecast_data/coast_rain.json
+            cp "$RUNNER_TEMP/coast_rain_log.jsonl" docs/forecast_data/coast_rain_log.jsonl
+            git add docs/forecast_data/coast_rain.json docs/forecast_data/coast_rain_log.jsonl
+            git diff --staged --quiet && { echo "No changes to publish"; exit 0; }
+            git commit -q -m "$msg"
+            git push -q origin HEAD:main && exit 0
+            echo "Push rejected (attempt $attempt), retrying"
+            sleep $((attempt * 5))
+          done
+          exit 1

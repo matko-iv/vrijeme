@@ -19,3 +19,13 @@ analysis_output/cache_previous_runs/
 
 # portable build cache (python runtime download)
 portable/cache/
+
+# coast rain test data and results (too big for GitHub)
+coast_rain/*.zip
+coast_rain/*.part
+coast_rain/*.npz
+coast_rain/*.pt
+coast_rain/*.onnx
+coast_rain/coast_result.json
+coast_rain/coasts_result.json
+coast_rain/final_result.json

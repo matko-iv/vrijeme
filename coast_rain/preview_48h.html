@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kiša na primorju - probna verzija</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            font-size: 18px;
+            line-height: 1.6;
+            color: #24292e;
+            background: #f3f5f8;
+            max-width: 720px;
+            margin: 0 auto;
+            padding: 48px 20px;
+        }
+        h1 { font-size: 40px; font-weight: 600; margin-bottom: 12px; line-height: 1.25; }
+        h2 { font-size: 24px; font-weight: 600; margin: 44px 0 12px; line-height: 1.25; }
+        p { margin-bottom: 18px; }
+        a { color: #0366d6; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .tag {
+            display: inline-block;
+            margin-bottom: 14px;
+            padding: 3px 12px;
+            font-size: 13px;
+            font-weight: 500;
+            color: #586069;
+            background: #e4e9f0;
+            border-radius: 999px;
+        }
+        .card {
+            background: #ffffff;
+            border-radius: 20px;
+            padding: 16px 20px;
+            margin: 24px 0;
+            box-shadow: 0 2px 10px rgba(31,35,40,0.06);
+        }
+        .towns { list-style: none; font-size: 16px; }
+        .towns li { padding: 6px 0; }
+        .towns b { font-weight: 600; }
+        table { width: 100%; border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
+        th { font-size: 14px; font-weight: 600; padding: 6px 2px; text-align: center; }
+        th.time { width: 82px; text-align: left; font-weight: 500; color: #586069; white-space: nowrap; }
+        .day th { text-align: left; padding: 16px 2px 4px; font-size: 15px; }
+        tbody:first-of-type .day th { padding-top: 6px; }
+        td {
+            height: 50px;
+            text-align: center;
+            vertical-align: middle;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: 600;
+            line-height: 1.2;
+            font-variant-numeric: tabular-nums;
+        }
+        td small { display: block; font-size: 12px; font-weight: 400; }
+        .p0 { background: #f4f6f9; color: #586069; font-weight: 400; }
+        .p1 { background: #cce3fd; }
+        .p2 { background: #9dc8f7; }
+        .p3 { background: #6aabf1; color: #101418; }
+        .p4 { background: #1b64be; color: #ffffff; }
+        .p5 { background: #0e3d7e; color: #ffffff; }
+        .muted { color: #586069; font-size: 15px; }
+        button {
+            font: inherit;
+            font-size: 15px;
+            padding: 8px 18px;
+            border: none;
+            border-radius: 999px;
+            color: #ffffff;
+            background: #0366d6;
+            cursor: pointer;
+        }
+        button:focus-visible, a:focus-visible { outline: 3px solid #9dc8f7; outline-offset: 2px; }
+        @media (max-width: 520px) {
+            body { padding: 28px 12px; font-size: 17px; }
+            h1 { font-size: 32px; }
+            .card { padding: 12px 10px; }
+            .towns { padding: 0 6px; }
+            th { font-size: 12px; }
+            th.time { width: 58px; }
+            td { font-size: 15px; }
+        }
+    </style>
+</head>
+<body>
+    <span class="tag">Probna verzija</span>
+    <h1>Kiša na primorju</h1>
+    <p>Šansa za kišu u Herceg Novom, Tivtu, Kotoru i Budvi u narednih 48 sati.</p>
+
+    <div id="out" class="card" aria-live="polite"><p class="muted" style="margin:0">Učitavam prognozu...</p></div>
+
+    <h2>Kako se čita tabela</h2>
+    <p>Procenat je šansa da u ta 3 sata padne bar 0,2 mm kiše. Ispod njega je očekivana količina.</p>
+
+    <h2>Kako nastaje prognoza</h2>
+    <p>Prognoza koristi 8 vremenskih modela. Šansa zavisi od toga koliko modela najavljuje kišu i koliko kiše očekuju. Provjerena je na radarskim snimcima iz 2026. godine.</p>
+    <p>Za Budvu postoji i <a href="../docs/forecast.html">detaljna prognoza po satima</a>.</p>
+    <p class="muted">Podaci: <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a>. Radarski snimci: DHMZ i EUMETNET.</p>
+
+    <script>
+        const TOWNS = [['Herceg Novi', 42.453, 18.531], ['Tivat', 42.43, 18.70], ['Kotor', 42.425, 18.771], ['Budva', 42.2864, 18.84]];
+        const MODELS = ['ecmwf_ifs025', 'gfs_seamless', 'icon_seamless', 'ukmo_seamless', 'meteofrance_seamless', 'dmi_seamless', 'knmi_seamless', 'italia_meteo_arpae_icon_2i'];
+        // Chance = 1 / (1 + exp(-(a + b*s + c*s^2 + d*ln(1 + mm)))), s = share of models with rain,
+        // mm = their mean. Fitted to the radar, 2025-2026, for forecasts made 0, 24 and 48 hours ahead.
+        const FIT = [[-3.7202, 5.0801, -0.8543, 0.5719], [-3.6221, 4.9641, -1.2387, 0.7014], [-3.611, 4.7047, -1.5787, 0.7795]];
+        const FIT_AT = [3, 27, 51], WET = 0.2, HOURS = 48;
+        const ZONE = 'Europe/Podgorica';
+        const localHour = new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', hourCycle: 'h23' });
+        const localDay = new Intl.DateTimeFormat('en-CA', { timeZone: ZONE });
+        const DAYS = ['nedjelja', 'ponedjeljak', 'utorak', 'srijeda', 'četvrtak', 'petak', 'subota'];
+        const DAYS_IN = ['u nedjelju', 'u ponedjeljak', 'u utorak', 'u srijedu', 'u četvrtak', 'u petak', 'u subotu'];
+        const MONTHS = ['januar', 'februar', 'mart', 'april', 'maj', 'jun', 'jul', 'avgust', 'septembar', 'oktobar', 'novembar', 'decembar'];
+        const hourOf = t => +localHour.format(new Date(t * 1000));
+        const pad = n => String(n).padStart(2, '0');
+
+        function chance(share, mm, lead) {
+            const p = FIT.map(w => 1 / (1 + Math.exp(-(w[0] + w[1] * share + w[2] * share * share + w[3] * Math.log1p(mm)))));
+            if (lead <= FIT_AT[0]) return p[0];
+            if (lead >= FIT_AT[2]) return p[2];
+            const i = lead < FIT_AT[1] ? 0 : 1, f = (lead - FIT_AT[i]) / (FIT_AT[i + 1] - FIT_AT[i]);
+            return p[i] * (1 - f) + p[i + 1] * f;
+        }
+
+        // Open-Meteo labels an hour of rain with its end, so the hour that starts at t is at t + 3600.
+        function build(data, now) {
+            const hour = Math.floor(now / 3600) * 3600, first = hour - (hourOf(hour) % 3) * 3600;
+            const blocks = [];
+            for (let t = first; t < now + HOURS * 3600;) {
+                let end = t + 3600;
+                while (hourOf(end) % 3) end += 3600;          // also right on the days the clock changes
+                blocks.push({ start: t, end, towns: [] });
+                t = end;
+            }
+            data.forEach(place => {
+                const at = new Map(place.hourly.time.map((t, i) => [t, i]));
+                blocks.forEach(b => {
+                    const sums = [];
+                    MODELS.forEach(m => {
+                        const v = place.hourly['precipitation_' + m];
+                        let sum = 0;
+                        for (let t = b.start + 3600; t <= b.end; t += 3600) {
+                            const x = v && at.has(t) ? v[at.get(t)] : null;
+                            sum = x === null || x === undefined || sum === null ? null : sum + x;
+                        }
+                        if (sum !== null) sums.push(sum);
+                    });
+                    if (sums.length < 3) { b.towns.push(null); return; }
+                    const mm = sums.reduce((a, x) => a + x, 0) / sums.length;
+                    const share = sums.filter(x => x >= WET - 1e-6).length / sums.length;
+                    b.towns.push({ p: chance(share, mm, Math.max(0, ((b.start + b.end) / 2 - now) / 3600)), mm, models: sums.length });
+                });
+            });
+            return blocks;
+        }
+
+        const pct = p => Math.round(p * 100);
+        const amount = mm => mm < 1 ? 'do 1 mm' : Math.round(mm) + ' mm';
+        const span = b => pad(hourOf(b.start)) + '–' + pad(hourOf(b.end) || 24);
+        const weekday = t => new Date(localDay.format(new Date(t * 1000)) + 'T12:00:00Z').getUTCDay();
+
+        function cell(c) {
+            if (!c) return '<td class="p0">–</td>';
+            const p = pct(c.p), k = p < 10 ? 0 : p < 30 ? 1 : p < 50 ? 2 : p < 70 ? 3 : p < 85 ? 4 : 5;
+            return `<td class="p${k}">${p}%${p >= 30 ? `<small>${amount(c.mm)}</small>` : ''}</td>`;
+        }
+
+        function summary(blocks, i, today) {
+            const v = blocks.filter(b => b.towns[i]);
+            if (!v.length) return 'nema podataka.';
+            const top = v.reduce((a, b) => b.towns[i].p > a.towns[i].p ? b : a), p = pct(top.towns[i].p);
+            if (p < 20) return 'kiša nije vjerovatna.';
+            const key = localDay.format(new Date(top.start * 1000));
+            const when = key === today ? 'danas' : DAYS_IN[weekday(top.start)];
+            return `najveća šansa za kišu je ${when} od ${hourOf(top.start)} do ${hourOf(top.end) || 24} h (${p}%).`;
+        }
+
+        function draw(blocks, now) {
+            const today = localDay.format(new Date(now * 1000)), days = new Map();
+            blocks.forEach(b => {
+                const key = localDay.format(new Date(b.start * 1000));
+                if (!days.has(key)) days.set(key, []);
+                days.get(key).push(b);
+            });
+            const table = '<table><thead><tr><th class="time" scope="col">Sati</th>' + TOWNS.map(t => `<th scope="col">${t[0]}</th>`).join('') + '</tr></thead>' +
+                [...days].map(([key, list]) => {
+                    const [, m, d] = key.split('-').map(Number), name = DAYS[weekday(list[0].start)];
+                    const title = (key === today ? 'Danas' : name[0].toUpperCase() + name.slice(1)) + `, ${d}. ${MONTHS[m - 1]}`;
+                    return `<tbody><tr class="day"><th colspan="${TOWNS.length + 1}" scope="rowgroup">${title}</th></tr>` +
+                        list.map(b => `<tr><th class="time" scope="row">${span(b)}</th>${b.towns.map(cell).join('')}</tr>`).join('') + '</tbody>';
+                }).join('') + '</table>';
+            const list = '<ul class="towns">' + TOWNS.map((t, i) => `<li><b>${t[0]}:</b> ${summary(blocks, i, today)}</li>`).join('') + '</ul>';
+            const time = new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', minute: '2-digit' }).format(new Date(now * 1000));
+            document.getElementById('out').innerHTML = list + table + `<p class="muted" style="margin:12px 4px 0">Učitano u ${time}.</p>`;
+        }
+
+        async function load() {
+            const out = document.getElementById('out');
+            out.innerHTML = '<p class="muted" style="margin:0">Učitavam prognozu...</p>';
+            try {
+                const q = new URLSearchParams({ latitude: TOWNS.map(t => t[1]).join(), longitude: TOWNS.map(t => t[2]).join(), hourly: 'precipitation',
+                    models: MODELS.join(), timezone: 'UTC', timeformat: 'unixtime', past_days: 1, forecast_days: 4 });
+                const r = await fetch('https://api.open-meteo.com/v1/forecast?' + q);
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                const now = Date.now() / 1000;
+                draw(build(await r.json(), now), now);
+            } catch (e) {
+                console.error(e);
+                out.innerHTML = '<p>Prognoza se nije učitala. Provjeri internet i pokušaj ponovo.</p><button type="button">Pokušaj ponovo</button>';
+                out.querySelector('button').onclick = load;
+            }
+        }
+        load();
+    </script>
+</body>
+</html>

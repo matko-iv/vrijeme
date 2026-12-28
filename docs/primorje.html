@@ -1,0 +1,774 @@
+<!DOCTYPE html>
+<html lang="sr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kiša na primorju (probna verzija) – Matija Ivanović</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
+    <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+            font-size: 16px;
+            line-height: 1.6;
+            color: #24292e;
+            background: #f3f5f8;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px 64px;
+        }
+        h1 { font-size: 36px; font-weight: 600; margin-bottom: 8px; line-height: 1.2; }
+        h2 { font-size: 22px; font-weight: 600; margin: 36px 0 12px; line-height: 1.25; }
+        p { margin-bottom: 14px; }
+        a { color: #0366d6; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+
+        .site-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 6px 12px;
+            margin-bottom: 28px;
+            padding: 8px 8px 8px 20px;
+            background: #ffffff;
+            border-radius: 999px;
+            box-shadow: 0 1px 4px rgba(31,35,40,0.06);
+            font-size: 13px;
+        }
+        .site-header a { color: #586069; }
+        .site-header .site-name { font-weight: 600; color: #24292e; }
+        .site-header nav { display: flex; flex-wrap: wrap; gap: 2px; }
+        .site-header nav a { padding: 6px 12px; border-radius: 999px; transition: background 0.15s, color 0.15s; }
+        .site-header nav a:hover { background: #f3f5f8; color: #24292e; text-decoration: none; }
+
+        .tag-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
+        .tag {
+            display: inline-block;
+            padding: 3px 12px;
+            font-size: 12px;
+            font-weight: 600;
+            color: #1b64be;
+            background: #e4effd;
+            border-radius: 999px;
+        }
+        .status-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 3px 11px;
+            font-size: 12px;
+            font-weight: 500;
+            border-radius: 999px;
+            background: #ffffff;
+            color: #586069;
+            box-shadow: 0 1px 3px rgba(31,35,40,0.06);
+        }
+        .dot { width: 8px; height: 8px; border-radius: 50%; background: #94a3b8; flex-shrink: 0; }
+        .dot.ok { background: #16a34a; }
+        .dot.warn { background: #d97706; }
+        .dot.bad { background: #dc2626; }
+
+        .subtitle { color: #586069; font-size: 15px; margin-bottom: 18px; }
+        .alert {
+            background: #fff8eb;
+            border: 1px solid #f5d08a;
+            color: #7c4a03;
+            border-radius: 16px;
+            padding: 12px 16px;
+            font-size: 14px;
+            margin: 14px 0 18px;
+        }
+
+        .card {
+            background: #ffffff;
+            border-radius: 22px;
+            padding: 18px 20px;
+            margin: 18px 0;
+            box-shadow: 0 2px 10px rgba(31,35,40,0.06);
+        }
+
+        .controls {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+        }
+        .seg {
+            display: inline-flex;
+            background: #f1f4f8;
+            padding: 3px;
+            border-radius: 999px;
+            gap: 2px;
+            flex-wrap: wrap;
+        }
+        .seg button {
+            border: none;
+            background: transparent;
+            color: #4b5563;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            padding: 6px 12px;
+            border-radius: 999px;
+            cursor: pointer;
+            transition: background 0.12s, color 0.12s;
+        }
+        .seg button:hover { color: #111827; }
+        .seg button.active {
+            background: #0366d6;
+            color: #ffffff;
+            font-weight: 600;
+        }
+        .play-btn {
+            border: none;
+            background: #eef4fc;
+            color: #0366d6;
+            font: inherit;
+            font-size: 13px;
+            font-weight: 600;
+            padding: 6px 14px;
+            border-radius: 999px;
+            cursor: pointer;
+        }
+        .play-btn:hover { background: #dceafb; }
+
+        #map {
+            width: 100%;
+            height: 430px;
+            border-radius: 16px;
+            overflow: hidden;
+            background: #e8f1fa;
+            border: 1px solid #e5e9f0;
+        }
+        .map-meta {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 8px;
+            margin-top: 10px;
+            font-size: 13px;
+            color: #586069;
+        }
+        .legend {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-size: 12px;
+            color: #586069;
+        }
+        .legend-bar {
+            width: 150px;
+            height: 10px;
+            border-radius: 999px;
+            border: 1px solid rgba(0,0,0,0.08);
+        }
+        .probe-readout {
+            margin-top: 8px;
+            font-size: 13px;
+            color: #4b5563;
+            min-height: 20px;
+        }
+
+        .town-pin {
+            background: rgba(255,255,255,0.92);
+            border: 1px solid rgba(36,41,46,0.18);
+            border-radius: 999px;
+            padding: 2px 8px;
+            font-family: "Inter", sans-serif;
+            font-size: 11px;
+            font-weight: 600;
+            color: #1f2937;
+            white-space: nowrap;
+            box-shadow: 0 1px 4px rgba(0,0,0,0.12);
+            display: inline-flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .town-pin .pct {
+            padding: 0 5px;
+            border-radius: 999px;
+            font-variant-numeric: tabular-nums;
+        }
+
+        table { width: 100%; border-collapse: separate; border-spacing: 3px; table-layout: fixed; }
+        th { font-size: 13px; font-weight: 600; padding: 6px 2px; text-align: center; color: #24292e; }
+        th.time { width: 92px; text-align: left; font-weight: 500; color: #586069; white-space: nowrap; }
+        .day th { text-align: left; padding: 14px 2px 4px; font-size: 14px; }
+        tbody:first-of-type .day th { padding-top: 4px; }
+        td {
+            height: 48px;
+            text-align: center;
+            vertical-align: middle;
+            border-radius: 10px;
+            font-size: 15px;
+            font-weight: 600;
+            line-height: 1.2;
+            font-variant-numeric: tabular-nums;
+        }
+        td small { display: block; font-size: 11px; font-weight: 400; opacity: 0.88; }
+        .p0 { background: #f4f6f9; color: #586069; font-weight: 400; }
+        .p1 { background: #cce3fd; color: #102a43; }
+        .p2 { background: #9dc8f7; color: #102a43; }
+        .p3 { background: #6aabf1; color: #101418; }
+        .p4 { background: #1b64be; color: #ffffff; }
+        .p5 { background: #0e3d7e; color: #ffffff; }
+
+        .towns-list { list-style: none; font-size: 15px; margin-bottom: 14px; }
+        .towns-list li { padding: 4px 0; }
+
+        .compare-wrap { overflow-x: auto; }
+        .compare-table th.time { width: 138px; }
+        .compare-table td { height: 42px; font-size: 14px; }
+
+        .muted { color: #586069; font-size: 14px; }
+        .footer { text-align: center; color: #586069; font-size: 13px; margin-top: 40px; }
+
+        @media (max-width: 580px) {
+            body { padding: 24px 12px 48px; }
+            h1 { font-size: 28px; }
+            .card { padding: 14px 12px; border-radius: 18px; }
+            #map { height: 340px; }
+            th { font-size: 11px; }
+            th.time { width: 72px; font-size: 11px; }
+            .compare-table th.time { width: 105px; }
+            td { font-size: 13px; height: 44px; }
+            td small { font-size: 10px; }
+            .seg button { padding: 5px 9px; font-size: 12px; }
+        }
+    </style>
+</head>
+<body>
+    <div class="site-header">
+        <a href="/" class="site-name">Matija Ivanović</a>
+        <nav>
+            <a href="forecast.html">Live Prognoza</a>
+            <a href="index.html">Analiza</a>
+            <a href="dugorocne-najave.html">Dugoročne najave</a>
+            <a href="https://matko-iv.github.io/blog/">Blog</a>
+            <a href="https://github.com/matko-iv/vrijeme" target="_blank" rel="noreferrer">GitHub</a>
+        </nav>
+    </div>
+
+    <div class="tag-row">
+        <span class="tag">Probna verzija · coast_net_2026</span>
+        <span class="status-pill" id="statusPill"><span class="dot"></span> Učitavam...</span>
+    </div>
+    <h1>Kiša na primorju</h1>
+    <p class="subtitle">
+        Radarsko-modelska mapa padavina za narednih 6 sati (Herceg Novi – Bar) i 48-satni pregled po gradovima.
+    </p>
+    <div id="warnBox"></div>
+
+    <div class="card">
+        <div class="controls">
+            <div class="seg" id="leadBtns" role="tablist" aria-label="Sat prognoze"></div>
+            <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+                <div class="seg" id="layerBtns" role="tablist" aria-label="Sloj">
+                    <button type="button" data-layer="wet" class="active">Kiša ≥ 0,2 mm</button>
+                    <button type="button" data-layer="heavy">Jača ≥ 1 mm</button>
+                </div>
+                <button type="button" class="play-btn" id="playBtn">▶ Animacija</button>
+            </div>
+        </div>
+        <div id="map" aria-label="Mapa šanse za kišu na primorju"></div>
+        <div class="map-meta">
+            <span id="frameLabel">–</span>
+            <div class="legend">
+                <span id="legMin">0%</span>
+                <div class="legend-bar" id="legBar"></div>
+                <span id="legMax">100%</span>
+            </div>
+        </div>
+        <div class="probe-readout" id="probeOut">Klikni bilo gdje na mapi za procjenu šanse za kišu u tom polju (4 × 4 km).</div>
+    </div>
+
+    <h2>Narednih 6 sati po gradovima (coast_net_2026)</h2>
+    <div class="card" id="table6h"><p class="muted" style="margin:0">Učitavam...</p></div>
+
+    <h2>Poređenje za Budvu (0–6 h)</h2>
+    <div class="card compare-wrap" id="budvaCompare"><p class="muted" style="margin:0">Učitavam...</p></div>
+
+    <h2>Pregled za narednih 48 sati (8 modela)</h2>
+    <div class="card" id="table48h"><p class="muted" style="margin:0">Učitavam...</p></div>
+
+    <h2>O probnom modelu</h2>
+    <p class="muted">
+        <strong>coast_net_2026</strong> je neuronska mreža (ansambl od 3 U-Net modela) trenirana na DHMZ radaru Uljenje (2023–2026)
+        i 8 numeričkih modela (ECMWF IFS, ICON, ICON-2I, GFS, Météo-France, UKMO, DMI, KNMI) uz 700 hPa vjetar, CAPE i reljef.
+        Na testu kroz cijelu 2026. godinu daje siguran dobitak nad samim numeričkim modelima za +1 do +4 sata (CSI na primorju 0,685 → 0,490 naspram ~0,470).
+        Zasjenčena polja na mapi su van pouzdane vidljivosti radara Uljenje. Svaki izlaz se automatski bilježi u
+        <a href="forecast_data/coast_rain_log.jsonl">coast_rain_log.jsonl</a> radi naknadne provjere.
+    </p>
+    <p class="muted">
+        Za detaljnu satnu prognozu Budve (temperatura, vjetar, udari, pritisak) pogledaj <a href="forecast.html">Live Prognozu (Matkov model v8)</a>.
+    </p>
+
+    <div class="footer">
+        Podaci: EUMETNET / DHMZ Uljenje (MeteoGate ORD) · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> · Mapa: CARTO / OpenStreetMap
+    </div>
+
+<script>
+const DATA_URL = 'forecast_data/coast_rain.json';
+const ZONE = 'Europe/Podgorica';
+const DAYS = ['nedjelja', 'ponedjeljak', 'utorak', 'srijeda', 'četvrtak', 'petak', 'subota'];
+const DAYS_IN = ['u nedjelju', 'u ponedjeljak', 'u utorak', 'u srijedu', 'u četvrtak', 'u petak', 'u subotu'];
+const MONTHS = ['januar', 'februar', 'mart', 'april', 'maj', 'jun', 'jul', 'avgust', 'septembar', 'oktobar', 'novembar', 'decembar'];
+
+const fmtHM = new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const fmtH = new Intl.DateTimeFormat('en-GB', { timeZone: ZONE, hour: '2-digit', hourCycle: 'h23' });
+const fmtDay = new Intl.DateTimeFormat('en-CA', { timeZone: ZONE });
+const fmtFull = new Intl.DateTimeFormat('sr-Latn-ME', { timeZone: ZONE, day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+
+let state = {
+    data: null,
+    step: 1,         // 0 = radar now, 1..6 = +1h..+6h
+    layer: 'wet',    // 'wet' | 'heavy'
+    playing: false,
+    timer: null,
+    map: null,
+    overlay: null,
+    markers: [],
+    bounds: null,
+};
+
+function clsPct(p) {
+    if (p == null) return 'p0';
+    return p < 10 ? 'p0' : p < 30 ? 'p1' : p < 50 ? 'p2' : p < 70 ? 'p3' : p < 85 ? 'p4' : 'p5';
+}
+
+function probRGBA(p, heavy) {
+    // Smooth perceptual color scale; dry (< 5%) stays transparent so basemap is crisp.
+    if (p < 5) return [0, 0, 0, 0];
+    const stops = heavy
+        ? [[5, 196, 181, 253, 55], [20, 139, 92, 246, 130], [45, 124, 58, 237, 175], [70, 190, 24, 93, 205], [100, 136, 19, 55, 225]]
+        : [[5, 186, 220, 253, 55], [20, 125, 185, 248, 120], [45, 59, 130, 246, 165], [70, 29, 78, 216, 195], [90, 30, 58, 138, 215], [100, 88, 28, 135, 225]];
+    for (let i = 1; i < stops.length; i++) {
+        if (p <= stops[i][0]) {
+            const a = stops[i - 1], b = stops[i], t = (p - a[0]) / (b[0] - a[0]);
+            return [
+                Math.round(a[1] + (b[1] - a[1]) * t),
+                Math.round(a[2] + (b[2] - a[2]) * t),
+                Math.round(a[3] + (b[3] - a[3]) * t),
+                Math.round(a[4] + (b[4] - a[4]) * t),
+            ];
+        }
+    }
+    return stops[stops.length - 1].slice(1);
+}
+
+function dbzRGBA(dbz) {
+    if (dbz < 7) return [0, 0, 0, 0];
+    const stops = [
+        [7, 0, 150, 219, 115], [15, 0, 85, 190, 155], [25, 0, 168, 20, 180],
+        [35, 0, 232, 10, 195], [40, 255, 230, 0, 210], [45, 255, 150, 0, 220],
+        [50, 235, 20, 20, 230], [55, 170, 0, 120, 235],
+    ];
+    let c = stops[0].slice(1);
+    for (const s of stops) if (dbz >= s[0]) c = s.slice(1);
+    return c;
+}
+
+function bilerpGrid(grid, r, c) {
+    const N = grid.length;
+    const r0 = Math.max(0, Math.min(N - 1, Math.floor(r)));
+    const c0 = Math.max(0, Math.min(N - 1, Math.floor(c)));
+    const r1 = Math.min(N - 1, r0 + 1);
+    const c1 = Math.min(N - 1, c0 + 1);
+    const fr = r - r0, fc = c - c0;
+    const v00 = grid[r0][c0], v01 = grid[r0][c1], v10 = grid[r1][c0], v11 = grid[r1][c1];
+    return (v00 * (1 - fc) + v01 * fc) * (1 - fr) + (v10 * (1 - fc) + v11 * fc) * fr;
+}
+
+function renderOverlayCanvas() {
+    const d = state.data;
+    const N = d.grid.box;
+    const seenStr = d.grid.seen;
+    const W = 256, H = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const ctx = canvas.getContext('2d');
+    const img = ctx.createImageData(W, H);
+    const out = img.data;
+
+    const isRadar = state.step === 0;
+    const field = isRadar
+        ? d.grid.radar_now_dbz
+        : (state.layer === 'heavy' ? d.hours[state.step - 1].heavy_pct : d.hours[state.step - 1].wet_pct);
+
+    const { nw, ne, sw, se } = d.grid.corners;
+    const latMax = Math.max(nw[0], ne[0]);
+    const latMin = Math.min(sw[0], se[0]);
+    const lonMin = Math.min(nw[1], sw[1]);
+    const lonMax = Math.max(ne[1], se[1]);
+
+    // Approximate affine inverse from (lat, lon) -> (u, v) in [0, N]
+    const dLatR = ((sw[0] + se[0]) - (nw[0] + ne[0])) / 2;
+    const dLonR = ((sw[1] + se[1]) - (nw[1] + ne[1])) / 2;
+    const dLatC = ((ne[0] + se[0]) - (nw[0] + sw[0])) / 2;
+    const dLonC = ((ne[1] + se[1]) - (nw[1] + sw[1])) / 2;
+    const det = dLatR * dLonC - dLonR * dLatC;
+
+    for (let y = 0; y < H; y++) {
+        const lat = latMax - ((y + 0.5) / H) * (latMax - latMin);
+        for (let x = 0; x < W; x++) {
+            const lon = lonMin + ((x + 0.5) / W) * (lonMax - lonMin);
+            const dLa = lat - nw[0], dLo = lon - nw[1];
+            const r = ((dLa * dLonC - dLo * dLatC) / det) * N - 0.5;
+            const c = ((dLatR * dLo - dLonR * dLa) / det) * N - 0.5;
+            if (r < -0.5 || r >= N - 0.5 || c < -0.5 || c >= N - 0.5) continue;
+
+            const ri = Math.max(0, Math.min(N - 1, Math.round(r)));
+            const ci = Math.max(0, Math.min(N - 1, Math.round(c)));
+            const isSeen = seenStr[ri * N + ci] === '1';
+            const o = (y * W + x) * 4;
+
+            if (!isSeen) {
+                // Subtle diagonal hatching for areas outside clean Uljenje visibility
+                if ((x + y) % 8 < 2) {
+                    out[o] = 100; out[o + 1] = 116; out[o + 2] = 139; out[o + 3] = 48;
+                } else {
+                    out[o] = 148; out[o + 1] = 163; out[o + 2] = 184; out[o + 3] = 22;
+                }
+                continue;
+            }
+            if (!field) continue;
+            const val = bilerpGrid(field, r, c);
+            const rgba = isRadar ? dbzRGBA(val) : probRGBA(val, state.layer === 'heavy');
+            out[o] = rgba[0]; out[o + 1] = rgba[1]; out[o + 2] = rgba[2]; out[o + 3] = rgba[3];
+        }
+    }
+    ctx.putImageData(img, 0, 0);
+    return canvas.toDataURL('image/png');
+}
+
+function latLonToCell(lat, lon) {
+    const d = state.data;
+    const N = d.grid.box;
+    const { nw, ne, sw, se } = d.grid.corners;
+    const dLatR = ((sw[0] + se[0]) - (nw[0] + ne[0])) / 2;
+    const dLonR = ((sw[1] + se[1]) - (nw[1] + ne[1])) / 2;
+    const dLatC = ((ne[0] + se[0]) - (nw[0] + sw[0])) / 2;
+    const dLonC = ((ne[1] + se[1]) - (nw[1] + sw[1])) / 2;
+    const det = dLatR * dLonC - dLonR * dLatC;
+    const dLa = lat - nw[0], dLo = lon - nw[1];
+    const r = Math.floor(((dLa * dLonC - dLo * dLatC) / det) * N);
+    const c = Math.floor(((dLatR * dLo - dLonR * dLa) / det) * N);
+    if (r < 0 || r >= N || c < 0 || c >= N) return null;
+    return { r, c, seen: d.grid.seen[r * N + c] === '1' };
+}
+
+function initMap() {
+    const d = state.data;
+    const { nw, ne, sw, se } = d.grid.corners;
+    state.bounds = [
+        [Math.min(sw[0], se[0]), Math.min(nw[1], sw[1])],
+        [Math.max(nw[0], ne[0]), Math.max(ne[1], se[1])],
+    ];
+    state.map = L.map('map', {
+        center: [42.34, 18.78],
+        zoom: 10,
+        minZoom: 8,
+        maxZoom: 12,
+        zoomControl: true,
+    });
+    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
+        attribution: '&copy; OpenStreetMap &copy; CARTO',
+        subdomains: 'abcd',
+        maxZoom: 19,
+    }).addTo(state.map);
+
+    state.map.on('click', ev => {
+        const hit = latLonToCell(ev.latlng.lat, ev.latlng.lng);
+        const el = document.getElementById('probeOut');
+        if (!hit) {
+            el.textContent = 'Tačka je van 128 × 128 km okvira modela.';
+            return;
+        }
+        const coord = `${ev.latlng.lat.toFixed(3)}°N, ${ev.latlng.lng.toFixed(3)}°E`;
+        if (!hit.seen) {
+            el.textContent = `${coord} — van pouzdane vidljivosti radara Uljenje (planinska sjenka).`;
+            return;
+        }
+        if (state.step === 0) {
+            const dbz = d.grid.radar_now_dbz ? d.grid.radar_now_dbz[hit.r][hit.c] : 0;
+            el.textContent = `${coord} · Radar sad: ${dbz >= 7 ? dbz + ' dBZ' : 'bez odjeka'}`;
+        } else {
+            const h = d.hours[state.step - 1];
+            const w = h.wet_pct[hit.r][hit.c];
+            const hv = h.heavy_pct[hit.r][hit.c];
+            el.textContent = `${coord} · +${h.lead_h} h (${spanHM(h.start_utc, h.end_utc)}): kiša ≥0,2 mm ${w}% · jača ≥1 mm ${hv}%`;
+        }
+    });
+}
+
+function updateMarkers() {
+    for (const m of state.markers) m.remove();
+    state.markers = [];
+    const d = state.data;
+    const isRadar = state.step === 0;
+    for (const t of d.towns) {
+        let label = '';
+        let bg = '#eef2f6', fg = '#4b5563';
+        if (isRadar) {
+            const dbz = d.grid.radar_now_dbz ? d.grid.radar_now_dbz[t.row][t.col] : 0;
+            label = dbz >= 7 ? `${dbz} dBZ` : 'suvo';
+            if (dbz >= 25) { bg = '#1b64be'; fg = '#fff'; }
+            else if (dbz >= 7) { bg = '#cce3fd'; fg = '#102a43'; }
+        } else {
+            const h = t.hourly_6h[state.step - 1];
+            const p = state.layer === 'heavy' ? h.heavy_pct : h.wet_pct;
+            label = `${p}%`;
+            if (p >= 70) { bg = '#1b64be'; fg = '#fff'; }
+            else if (p >= 30) { bg = '#9dc8f7'; fg = '#102a43'; }
+            else if (p >= 10) { bg = '#dceafb'; fg = '#102a43'; }
+        }
+        const icon = L.divIcon({
+            className: '',
+            html: `<div class="town-pin">${t.name} <span class="pct" style="background:${bg};color:${fg}">${label}</span></div>`,
+            iconSize: [0, 0],
+            iconAnchor: [-6, 12],
+        });
+        const dot = L.circleMarker([t.lat, t.lon], {
+            radius: 4, color: '#0366d6', weight: 2, fillColor: '#ffffff', fillOpacity: 1,
+        }).addTo(state.map);
+        const mk = L.marker([t.lat, t.lon], { icon, interactive: false }).addTo(state.map);
+        state.markers.push(dot, mk);
+    }
+}
+
+function spanHM(startIso, endIso) {
+    return `${fmtHM.format(new Date(startIso))}–${fmtHM.format(new Date(endIso))}`;
+}
+
+function updateMapFrame() {
+    const d = state.data;
+    const url = renderOverlayCanvas();
+    if (state.overlay) state.overlay.remove();
+    state.overlay = L.imageOverlay(url, state.bounds, { opacity: 0.88 }).addTo(state.map);
+    updateMarkers();
+
+    // Active button styling
+    document.querySelectorAll('#leadBtns button').forEach(b => {
+        b.classList.toggle('active', Number(b.dataset.step) === state.step);
+    });
+    document.getElementById('layerBtns').style.opacity = state.step === 0 ? '0.45' : '1';
+    document.querySelectorAll('#layerBtns button').forEach(b => {
+        b.classList.toggle('active', b.dataset.layer === state.layer);
+    });
+
+    // Frame label + legend
+    const labelEl = document.getElementById('frameLabel');
+    const legBar = document.getElementById('legBar');
+    if (state.step === 0) {
+        const rt = d.latest_radar_utc ? fmtFull.format(new Date(d.latest_radar_utc)) : 'nema snimka';
+        labelEl.textContent = `Radar Uljenje (sad): ${rt}`;
+        document.getElementById('legMin').textContent = '10 dBZ';
+        document.getElementById('legMax').textContent = '55 dBZ';
+        legBar.style.background = 'linear-gradient(90deg, #0096db, #00a814, #ffe600, #eb1414, #aa0078)';
+    } else {
+        const h = d.hours[state.step - 1];
+        const kind = state.layer === 'heavy' ? 'jača kiša ≥ 1 mm' : 'kiša ≥ 0,2 mm';
+        labelEl.textContent = `+${h.lead_h} h (${spanHM(h.start_utc, h.end_utc)} CET) · ${kind}`;
+        document.getElementById('legMin').textContent = '5%';
+        document.getElementById('legMax').textContent = '100%';
+        legBar.style.background = state.layer === 'heavy'
+            ? 'linear-gradient(90deg, #c4b5fd, #8b5cf6, #7c3aed, #be185d, #881337)'
+            : 'linear-gradient(90deg, #badcfd, #7db9f8, #3b82f6, #1d4ed8, #1e3a8a, #581c87)';
+    }
+}
+
+function renderTables() {
+    const d = state.data;
+    const core = d.towns.slice(0, 6); // Herceg Novi, Tivat, Kotor, Budva, Petrovac, Bar
+
+    // 1. 0-6 h town table
+    let html6 = '<table><thead><tr><th class="time">Sat (CET)</th>' +
+        core.map(t => `<th>${t.name === 'Herceg Novi' ? 'H. Novi' : t.name}</th>`).join('') +
+        '</tr></thead><tbody>';
+    for (let k = 0; k < 6; k++) {
+        const h0 = core[0].hourly_6h[k];
+        html6 += `<tr><th class="time">${spanHM(h0.start_utc, h0.end_utc)}</th>`;
+        for (const t of core) {
+            const h = t.hourly_6h[k];
+            const sub = h.heavy_pct >= 10
+                ? `jača ${h.heavy_pct}%`
+                : (h.nwp_models_wet > 0 ? `${h.nwp_models_wet}/${h.nwp_models_total} mod` : '');
+            html6 += `<td class="${clsPct(h.wet_pct)}">${h.wet_pct}%${sub ? `<small>${sub}</small>` : ''}</td>`;
+        }
+        html6 += '</tr>';
+    }
+    html6 += '</tbody></table>';
+    html6 += '<p class="muted" style="margin:10px 4px 0;font-size:13px;">Procenat je šansa za ≥ 0,2 mm u tom satu (coast_net_2026). Ispod je šansa za ≥ 1 mm ili broj NWP modela sa kišom.</p>';
+    document.getElementById('table6h').innerHTML = html6;
+
+    // 2. Budva head-to-head comparison (coast_net_2026 vs Budva v8 vs raw 8 NWP)
+    const budva = d.towns.find(t => t.name === 'Budva');
+    if (budva) {
+        const cols = budva.hourly_6h;
+        let cmp = '<table class="compare-table"><thead><tr><th class="time">Model</th>' +
+            cols.map(h => `<th>+${h.lead_h} h<br><span style="font-weight:400;color:#586069;font-size:11px">${fmtHM.format(new Date(h.start_utc))}</span></th>`).join('') +
+            '</tr></thead><tbody>';
+
+        cmp += '<tr><th class="time">coast_net_2026</th>' +
+            cols.map(h => `<td class="${clsPct(h.wet_pct)}">${h.wet_pct}%${h.heavy_pct >= 10 ? `<small>≥1mm: ${h.heavy_pct}%</small>` : ''}</td>`).join('') +
+            '</tr>';
+
+        cmp += '<tr><th class="time">Matkov model v8</th>' +
+            cols.map(h => {
+                if (h.budva_v8_pop_pct == null) return '<td class="p0">–</td>';
+                const mm = h.budva_v8_mm != null && h.budva_v8_mm >= 0.1 ? `<small>${h.budva_v8_mm.toFixed(1)} mm</small>` : '';
+                return `<td class="${clsPct(h.budva_v8_pop_pct)}">${h.budva_v8_pop_pct}%${mm}</td>`;
+            }).join('') +
+            '</tr>';
+
+        cmp += '<tr><th class="time">8 modela (sirovo)</th>' +
+            cols.map(h => {
+                const share = h.nwp_models_total ? Math.round(100 * h.nwp_models_wet / h.nwp_models_total) : 0;
+                const mm = h.nwp_mean_mm != null && h.nwp_mean_mm >= 0.1 ? `<small>${h.nwp_mean_mm.toFixed(1)} mm</small>` : '';
+                return `<td class="${clsPct(share)}">${h.nwp_models_wet}/${h.nwp_models_total}${mm}</td>`;
+            }).join('') +
+            '</tr>';
+
+        cmp += '</tbody></table>';
+        document.getElementById('budvaCompare').innerHTML = cmp;
+    }
+
+    // 3. 48 h 3-hour outlook for the 4 core towns (Herceg Novi, Tivat, Kotor, Budva)
+    const towns4 = d.towns.slice(0, 4);
+    const blocks = d.outlook_48h || [];
+    const todayKey = fmtDay.format(new Date(d.issue_utc));
+    const weekday = iso => new Date(fmtDay.format(new Date(iso)) + 'T12:00:00Z').getUTCDay();
+
+    const summary = towns4.map((t, i) => {
+        const valid = blocks.filter(b => b.towns[i]);
+        if (!valid.length) return `<li><b>${t.name}:</b> nema podataka.</li>`;
+        const top = valid.reduce((a, b) => b.towns[i].pct > a.towns[i].pct ? b : a);
+        const p = top.towns[i].pct;
+        if (p < 20) return `<li><b>${t.name}:</b> kiša nije vjerovatna u narednih 48 h.</li>`;
+        const key = fmtDay.format(new Date(top.start_utc));
+        const when = key === todayKey ? 'danas' : DAYS_IN[weekday(top.start_utc)];
+        const h1 = Number(fmtH.format(new Date(top.start_utc)));
+        const h2 = Number(fmtH.format(new Date(top.end_utc))) || 24;
+        return `<li><b>${t.name}:</b> najveća šansa za kišu je ${when} od ${h1} do ${h2} h (${p}%).</li>`;
+    }).join('');
+
+    const byDay = new Map();
+    for (const b of blocks) {
+        const key = fmtDay.format(new Date(b.start_utc));
+        if (!byDay.has(key)) byDay.set(key, []);
+        byDay.get(key).push(b);
+    }
+    const amt = mm => mm < 1 ? 'do 1 mm' : Math.round(mm) + ' mm';
+    let html48 = `<ul class="towns-list">${summary}</ul>`;
+    html48 += '<table><thead><tr><th class="time">Sati</th>' +
+        towns4.map(t => `<th>${t.name === 'Herceg Novi' ? 'H. Novi' : t.name}</th>`).join('') +
+        '</tr></thead>';
+    for (const [key, list] of byDay) {
+        const [, m, dayNum] = key.split('-').map(Number);
+        const wname = DAYS[weekday(list[0].start_utc)];
+        const title = (key === todayKey ? 'Danas' : wname[0].toUpperCase() + wname.slice(1)) + `, ${dayNum}. ${MONTHS[m - 1]}`;
+        html48 += `<tbody><tr class="day"><th colspan="5">${title}</th></tr>`;
+        for (const b of list) {
+            const sH = fmtH.format(new Date(b.start_utc));
+            const eH = fmtH.format(new Date(b.end_utc)) === '00' ? '24' : fmtH.format(new Date(b.end_utc));
+            html48 += `<tr><th class="time">${sH}–${eH}</th>` +
+                towns4.map((_, i) => {
+                    const c = b.towns[i];
+                    if (!c) return '<td class="p0">–</td>';
+                    return `<td class="${clsPct(c.pct)}">${c.pct}%${c.pct >= 30 ? `<small>${amt(c.mm)}</small>` : ''}</td>`;
+                }).join('') + '</tr>';
+        }
+        html48 += '</tbody>';
+    }
+    html48 += '</table>';
+    html48 += '<p class="muted" style="margin:10px 4px 0;font-size:13px;">Procenat je kalibrisana šansa (8 modela) da u ta 3 sata padne bar 0,2 mm kiše; ispod je prosječna količina.</p>';
+    document.getElementById('table48h').innerHTML = html48;
+}
+
+function updateStatus() {
+    const d = state.data;
+    const ageMin = Math.round((Date.now() - new Date(d.generated_utc).getTime()) / 60000);
+    const pill = document.getElementById('statusPill');
+    const dotCls = !d.radar_ok ? 'bad' : ageMin > 50 ? 'warn' : 'ok';
+    const radarTxt = d.radar_ok ? `radar ${d.radar_lags_present}/7` : 'bez radara';
+    pill.innerHTML = `<span class="dot ${dotCls}"></span> ${fmtFull.format(new Date(d.generated_utc))} · ${radarTxt} · ${d.nwp_models_present.length}/8 mod`;
+
+    const warns = [];
+    if (!d.radar_ok) {
+        warns.push('Svježi snimci radara Uljenje trenutno nijesu dostupni — prikaz za 0–6 h radi samo na osnovu numeričkih modela.');
+    }
+    if (ageMin > 60) {
+        warns.push(`Posljednje ažuriranje je staro ${Math.round(ageMin / 60)} h (${fmtFull.format(new Date(d.generated_utc))}).`);
+    }
+    document.getElementById('warnBox').innerHTML = warns.length
+        ? `<div class="alert">${warns.join(' ')}</div>`
+        : '';
+}
+
+function wireControls() {
+    const leadWrap = document.getElementById('leadBtns');
+    const items = [[0, 'Sad'], [1, '+1 h'], [2, '+2 h'], [3, '+3 h'], [4, '+4 h'], [5, '+5 h'], [6, '+6 h']];
+    leadWrap.innerHTML = items.map(([step, lbl]) =>
+        `<button type="button" data-step="${step}">${lbl}</button>`
+    ).join('');
+    leadWrap.addEventListener('click', e => {
+        const b = e.target.closest('button[data-step]');
+        if (!b) return;
+        stopPlay();
+        state.step = Number(b.dataset.step);
+        updateMapFrame();
+    });
+    document.getElementById('layerBtns').addEventListener('click', e => {
+        const b = e.target.closest('button[data-layer]');
+        if (!b) return;
+        state.layer = b.dataset.layer;
+        if (state.step === 0) state.step = 1;
+        updateMapFrame();
+    });
+    document.getElementById('playBtn').addEventListener('click', () => {
+        if (state.playing) { stopPlay(); return; }
+        state.playing = true;
+        document.getElementById('playBtn').textContent = '⏸ Pauza';
+        state.timer = setInterval(() => {
+            state.step = (state.step + 1) % 7;
+            updateMapFrame();
+        }, 900);
+    });
+}
+
+function stopPlay() {
+    state.playing = false;
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    const btn = document.getElementById('playBtn');
+    if (btn) btn.textContent = '▶ Animacija';
+}
+
+async function boot() {
+    try {
+        const r = await fetch(`${DATA_URL}?v=${Math.floor(Date.now() / 60000)}`);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        state.data = await r.json();
+        updateStatus();
+        wireControls();
+        initMap();
+        updateMapFrame();
+        renderTables();
+    } catch (e) {
+        console.error(e);
+        document.getElementById('statusPill').innerHTML = '<span class="dot bad"></span> Greška pri učitavanju';
+        document.getElementById('table6h').innerHTML = '<p class="muted">Podaci nijesu dostupni. Pokušaj osvježiti stranicu za minut.</p>';
+    }
+}
+boot();
+</script>
+</body>
+</html>
