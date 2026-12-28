@@ -312,7 +312,7 @@
     </p>
 
     <div class="footer">
-        Podaci: EUMETNET / DHMZ Uljenje (MeteoGate ORD) · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> · Mapa: CARTO / OpenStreetMap
+        Podaci: EUMETNET / DHMZ Uljenje (MeteoGate ORD) · <a href="https://open-meteo.com" target="_blank" rel="noopener">Open-Meteo</a> · Mapa: Esri
     </div>
 
 <script>
@@ -480,10 +480,17 @@ function initMap() {
         maxZoom: 12,
         zoomControl: true,
     });
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png', {
-        attribution: '&copy; OpenStreetMap &copy; CARTO',
-        subdomains: 'abcd',
-        maxZoom: 19,
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}', {
+        attribution: 'Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ',
+        maxZoom: 16,
+    }).addTo(state.map);
+    state.map.createPane('labels');
+    state.map.getPane('labels').style.zIndex = 450;
+    state.map.getPane('labels').style.pointerEvents = 'none';
+    L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}', {
+        pane: 'labels',
+        opacity: 0.75,
+        maxZoom: 16,
     }).addTo(state.map);
 
     state.map.on('click', ev => {
