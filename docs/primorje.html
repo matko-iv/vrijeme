@@ -316,7 +316,10 @@
     </div>
 
 <script>
-const DATA_URL = 'forecast_data/coast_rain.json';
+const DATA_URLS = [
+    'https://pub-3d539da10a4c4aa8a3f0048f8dcb067c.r2.dev/coast_rain.json',
+    'forecast_data/coast_rain.json',
+];
 const ZONE = 'Europe/Podgorica';
 const DAYS = ['nedjelja', 'ponedjeljak', 'utorak', 'srijeda', 'četvrtak', 'petak', 'subota'];
 const DAYS_IN = ['u nedjelju', 'u ponedjeljak', 'u utorak', 'u srijedu', 'u četvrtak', 'u petak', 'u subotu'];
@@ -759,11 +762,31 @@ function stopPlay() {
     if (btn) btn.textContent = '▶ Animacija';
 }
 
+async function fetchCoastData() {
+    const bust = `?v=${Math.floor(Date.now() / 30000)}`;
+    let best = null;
+    for (const base of DATA_URLS) {
+        try {
+            const r = await fetch(base + bust);
+            if (!r.ok) continue;
+            const d = await r.json();
+            if (!d || !d.generated_utc) continue;
+            if (!best || Date.parse(d.generated_utc) > Date.parse(best.generated_utc)) {
+                best = d;
+            }
+            const ageMin = (Date.now() - Date.parse(d.generated_utc)) / 60000;
+            if (ageMin < 45) return best;
+        } catch (e) {
+            console.warn('Coast data fetch failed:', base, e);
+        }
+    }
+    if (!best) throw new Error('No coast_rain.json source available');
+    return best;
+}
+
 async function boot() {
     try {
-        const r = await fetch(`${DATA_URL}?v=${Math.floor(Date.now() / 60000)}`);
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        state.data = await r.json();
+        state.data = await fetchCoastData();
         updateStatus();
         wireControls();
         initMap();

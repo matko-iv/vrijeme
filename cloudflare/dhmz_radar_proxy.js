@@ -6,9 +6,13 @@
 // records from its last 15 minutes, and what its rain gauge caught in the last 10,
 // 20, 60 and 180 minutes. forecast.html corrects the next hours with it.
 //
-// Every 10 min the cron starts the SKALA nowcast on GitHub (budva-radar, workflow
-// nowcast.yml) when a weather model expects rain near Budva. It needs the secret
-// GITHUB_TOKEN: a fine-grained token for budva-radar with "Actions: read and write".
+// Every 10 min the cron dispatches GitHub Actions via workflow_dispatch (bypassing
+// GitHub's heavily throttled native schedule queue):
+//   - budva-radar (nowcast.yml): every 10 min when a weather model expects rain near Budva.
+//   - vrijeme (coast_rain.yml): every 10 min when rain is near, and every 30 min (:00, :30)
+//     when dry so primorje.html stays fresh without burning runs on clear skies.
+// Needs GITHUB_TOKEN (fine-grained PAT with "Actions: read and write" on budva-radar and
+// vrijeme), or an optional separate VRIJEME_GITHUB_TOKEN for matko-iv/vrijeme.
 //
 // Deploy: npx wrangler deploy cloudflare/dhmz_radar_proxy.js --name dhmz-radar
 //             --compatibility-date 2026-10-01 --triggers "*/10 * * * *"
@@ -24,6 +28,7 @@ const WU_WEB_KEY = '6532d6454b8aa370768e63d6ba5a832e';
 const STATION_WINDOW_S = 15 * 60;
 
 const NOWCAST_WORKFLOW = 'https://api.github.com/repos/matko-iv/budva-radar/actions/workflows/nowcast.yml';
+const COAST_RAIN_WORKFLOW = 'https://api.github.com/repos/matko-iv/vrijeme/actions/workflows/coast_rain.yml';
 const BUDVA = { lat: 42.2864, lon: 18.84 };
 // Rain is near when any model has this much in one hour, from the past hour to three
 // hours ahead, at Budva or 35 km around it. On the 2026 summer radar log that was on
@@ -59,22 +64,51 @@ export default {
     },
 
     async scheduled(event, env) {
-        if (await rainNear()) await startNowcast(env);
+        const wet = await rainNear();
+        const tasks = [];
+        if (wet) {
+            tasks.push(dispatchWorkflow(NOWCAST_WORKFLOW, env.GITHUB_TOKEN, 'budva-radar nowcast'));
+        }
+        if (shouldRunCoastRain(event && event.scheduledTime != null ? event.scheduledTime : Date.now(), wet)) {
+            tasks.push(dispatchWorkflow(
+                COAST_RAIN_WORKFLOW,
+                env.VRIJEME_GITHUB_TOKEN || env.GITHUB_TOKEN,
+                'vrijeme coast_rain',
+            ));
+        }
+        if (!tasks.length) return;
+        const results = await Promise.allSettled(tasks);
+        const failed = results.filter(r => r.status === 'rejected').map(r => r.reason);
+        if (failed.length) {
+            throw new Error(failed.map(e => (e && e.message) || String(e)).join('; '));
+        }
     },
 };
 
-async function startNowcast(env) {
-    const r = await fetch(`${NOWCAST_WORKFLOW}/dispatches`, {
+// Every 10 min when rain is near (matches coast_net_2026's 10-min radar lags),
+// and every 30 min (:00, :30 UTC, +-4 min jitter tolerant) when dry.
+export function shouldRunCoastRain(scheduledTimeMs, isRainNear) {
+    if (isRainNear) return true;
+    const min = new Date(scheduledTimeMs).getUTCMinutes();
+    return (Math.round(min / 10) * 10) % 30 === 0;
+}
+
+async function dispatchWorkflow(workflowUrl, token, label) {
+    if (!token) throw new Error(`Missing GitHub token for ${label}`);
+    const r = await fetch(`${workflowUrl}/dispatches`, {
         method: 'POST',
         headers: {
             'Accept': 'application/vnd.github+json',
-            'Authorization': `Bearer ${env.GITHUB_TOKEN}`,
+            'Authorization': `Bearer ${token}`,
             'User-Agent': 'dhmz-radar-worker',
         },
         body: JSON.stringify({ ref: 'main' }),
     });
     // Thrown, so the failed run shows up in the Worker's cron log.
-    if (!r.ok) throw new Error(`GitHub refused the nowcast run: HTTP ${r.status}`);
+    if (!r.ok) {
+        const body = (await r.text().catch(() => '')).slice(0, 200);
+        throw new Error(`GitHub refused ${label}: HTTP ${r.status}${body ? ' ' + body : ''}`);
+    }
 }
 
 // True when the models cannot be read: a needless nowcast is better than a missed one.

@@ -1,9 +1,12 @@
 name: Update Coast Rain Nowcast (coast_net_2026)
 
 on:
+  # Primary trigger is workflow_dispatch from cloudflare/dhmz_radar_proxy.js
+  # (every 10 min when rain is near, every 30 min when dry), because GitHub's
+  # native schedule cron throttles/drops runs on this repo. Keep a slow native
+  # schedule only as a safety-net fallback if the Worker is ever offline.
   schedule:
-    # Every 30 min, offset from :00/:30 congestion and forecast.yml (:07).
-    - cron: '12,42 * * * *'
+    - cron: '17 */2 * * *'
   workflow_dispatch:
 
 permissions:
@@ -33,10 +36,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: coast-rain-pip-v1
+          key: coast-rain-pip-v2
 
       - name: Install lightweight inference dependencies
-        run: pip install --quiet numpy requests h5py onnxruntime
+        run: pip install --quiet numpy requests h5py onnxruntime boto3
 
       - name: Cache coast_net_2026 ONNX weights
         uses: actions/cache@v4
@@ -48,10 +51,18 @@ jobs:
         run: python coast_rain/test_coast_live.py
 
       - name: Run live coast_net_2026 forecast and log
-        run: python coast_rain/run_coast.py
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: python coast_rain/run_coast.py --r2-flag "$RUNNER_TEMP/r2_ok" --git-sync-flag "$RUNNER_TEMP/need_git_sync"
 
       - name: Commit and push updated coast forecast
         run: |
+          if [ -f "$RUNNER_TEMP/r2_ok" ] && [ ! -f "$RUNNER_TEMP/need_git_sync" ]; then
+            echo "Published to R2; git snapshot is still fresh (<25 min), skipping Pages rebuild."
+            exit 0
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           cp docs/forecast_data/coast_rain.json "$RUNNER_TEMP/coast_rain.json"

@@ -135,6 +135,53 @@ near(gaugeCell({ code: 95, mm: 5, pop: 0.5 }, 90, { pop: 0.1, measured: 0 }).cod
     global.fetch = async url => { near(String(url).includes('vrijeme.hr'), true, 'other paths still serve the radar');
                                   return new Response('png'); };
     near((await get('/')).status, 200, 'the radar route answers');
+
+    // Scheduled workflow dispatch cadence (budva-radar + coast_rain)
+    const utcAt = hm => Date.parse(`2026-12-29T${hm}:00Z`);
+    near(worker.shouldRunCoastRain(utcAt('12:00'), false), true, 'dry coast_rain runs at :00');
+    near(worker.shouldRunCoastRain(utcAt('12:10'), false), false, 'dry coast_rain skips :10');
+    near(worker.shouldRunCoastRain(utcAt('12:20'), false), false, 'dry coast_rain skips :20');
+    near(worker.shouldRunCoastRain(utcAt('12:30'), false), true, 'dry coast_rain runs at :30');
+    near(worker.shouldRunCoastRain(utcAt('12:40'), false), false, 'dry coast_rain skips :40');
+    near(worker.shouldRunCoastRain(utcAt('12:50'), false), false, 'dry coast_rain skips :50');
+    near(worker.shouldRunCoastRain(utcAt('12:29'), false), true, 'dry coast_rain tolerates -1 min jitter');
+    near(worker.shouldRunCoastRain(utcAt('12:10'), true), true, 'wet coast_rain runs every 10 min');
+
+    const mockCron = async (hm, rainMm, env, failUrlPart) => {
+        const calls = [];
+        global.fetch = async (url, opts) => {
+            const u = String(url);
+            if (u.includes('open-meteo.com')) {
+                return new Response(JSON.stringify([{ hourly: { time: ['t0'], precipitation_gfs: [rainMm] } }]));
+            }
+            calls.push({ url: u, auth: opts.headers.Authorization });
+            if (failUrlPart && u.includes(failUrlPart)) return new Response('forbidden', { status: 403 });
+            return new Response(null, { status: 204 });
+        };
+        let err = null;
+        try { await worker.default.scheduled({ scheduledTime: utcAt(hm) }, env); } catch (e) { err = e; }
+        return { calls, err };
+    };
+
+    let res = await mockCron('12:00', 0, { GITHUB_TOKEN: 'tok1' });
+    near(res.err, null, 'dry :00 succeeds');
+    near(res.calls.length, 1, 'dry :00 dispatches 1 workflow');
+    near(res.calls[0].url.includes('coast_rain.yml/dispatches'), true, 'dry :00 dispatches coast_rain only');
+
+    res = await mockCron('12:10', 0, { GITHUB_TOKEN: 'tok1' });
+    near(res.err, null, 'dry :10 succeeds');
+    near(res.calls.length, 0, 'dry :10 dispatches nothing');
+
+    res = await mockCron('12:10', 0.8, { GITHUB_TOKEN: 'tok1', VRIJEME_GITHUB_TOKEN: 'tok2' });
+    near(res.err, null, 'wet :10 succeeds');
+    near(res.calls.length, 2, 'wet :10 dispatches both nowcast and coast_rain');
+    near(res.calls.find(c => c.url.includes('nowcast.yml')).auth, 'Bearer tok1', 'nowcast uses GITHUB_TOKEN');
+    near(res.calls.find(c => c.url.includes('coast_rain.yml')).auth, 'Bearer tok2', 'coast_rain prefers VRIJEME_GITHUB_TOKEN');
+
+    res = await mockCron('12:10', 0.8, { GITHUB_TOKEN: 'tok1' }, 'coast_rain.yml');
+    near(res.calls.length, 2, 'a coast_rain failure does not block budva-radar nowcast');
+    near(res.err !== null && res.err.message.includes('HTTP 403'), true, 'and still surfaces the error to cron logs');
+
     global.fetch = realFetch;
 
     if (failures) { console.error(`${failures} FAILED`); process.exit(1); }

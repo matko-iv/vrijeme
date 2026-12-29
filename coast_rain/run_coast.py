@@ -40,7 +40,6 @@ from zoneinfo import ZoneInfo
 
 import h5py
 import numpy as np
-import onnxruntime as ort
 import requests
 
 HERE = Path(__file__).resolve().parent
@@ -54,6 +53,17 @@ DEFAULT_MODEL_URL = (
 OUT_JSON = REPO / "docs" / "forecast_data" / "coast_rain.json"
 OUT_LOG = REPO / "docs" / "forecast_data" / "coast_rain_log.jsonl"
 BUDVA_V8_JSON = REPO / "docs" / "forecast_data" / "forecast_48h.json"
+
+# Mirror live JSON + log to Cloudflare R2 (same bucket as budva-radar) for
+# instant updates without waiting on GitHub Pages rebuilds / 10-min CDN cache.
+R2_BUCKET = os.environ.get("R2_BUCKET", "skala-data")
+R2_PUBLIC_BASE = os.environ.get(
+    "R2_PUBLIC_BASE", "https://pub-3d539da10a4c4aa8a3f0048f8dcb067c.r2.dev"
+)
+R2_CACHE_CONTROL = "public, max-age=15"
+R2_JSON_KEY = "coast_rain.json"
+R2_LOG_KEY = "coast_rain_log.jsonl"
+GIT_SYNC_INTERVAL_MIN = 25.0
 
 LAGS = [1, 2, 3, 4, 6, 9, 12]  # 10-minute slots before issue_utc
 LEADS = 6
@@ -636,24 +646,125 @@ def ensure_model(path: Path, url: str) -> Path:
     return path
 
 
-def append_log(log_path: Path, record: dict) -> bool:
-    """Append one verification record if its issue_utc is not already the last entry."""
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = []
-    if log_path.is_file():
-        lines = [ln for ln in log_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-        if lines:
+def r2_configured() -> bool:
+    return bool(
+        os.environ.get("R2_ACCOUNT_ID")
+        and os.environ.get("R2_ACCESS_KEY_ID")
+        and os.environ.get("R2_SECRET_ACCESS_KEY")
+    )
+
+
+def _r2_client():
+    import boto3  # lazy: only needed when R2 credentials are set
+
+    acct = os.environ["R2_ACCOUNT_ID"]
+    return boto3.client(
+        "s3",
+        endpoint_url=f"https://{acct}.r2.cloudflarestorage.com",
+        aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"],
+        aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"],
+        region_name="auto",
+    )
+
+
+def r2_download_text(s3, key: str) -> str:
+    try:
+        obj = s3.get_object(Bucket=R2_BUCKET, Key=key)
+        return obj["Body"].read().decode("utf-8")
+    except Exception as e:
+        code = getattr(e, "response", {}).get("Error", {}).get("Code")
+        if code not in ("NoSuchKey", "404"):
+            print(f"[coast_rain] R2 download {key} skipped ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+        return ""
+
+
+def r2_upload_file(s3, path: Path, key: str, content_type: str) -> bool:
+    try:
+        s3.upload_file(
+            str(path),
+            R2_BUCKET,
+            key,
+            ExtraArgs={"ContentType": content_type, "CacheControl": R2_CACHE_CONTROL},
+        )
+        return True
+    except Exception as e:
+        print(f"[coast_rain] R2 upload {key} failed ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+        return False
+
+
+def prev_generated_age_min(out_path: Path, now_utc: dt.datetime) -> float | None:
+    """Age in minutes of the existing output JSON's generated_utc (None if missing/unparseable)."""
+    if not out_path.is_file():
+        return None
+    try:
+        data = json.loads(out_path.read_text(encoding="utf-8"))
+        gen = data.get("generated_utc")
+        if not gen:
+            return None
+        prev_dt = dt.datetime.fromisoformat(gen.replace("Z", "+00:00"))
+        if prev_dt.tzinfo is None:
+            prev_dt = prev_dt.replace(tzinfo=dt.timezone.utc)
+        return (now_utc - prev_dt).total_seconds() / 60.0
+    except Exception:
+        return None
+
+
+def merge_log_records(
+    local_text: str,
+    remote_text: str,
+    new_record: dict | None,
+    max_lines: int = MAX_LOG_LINES,
+) -> tuple[list[str], bool]:
+    """Merge local and remote JSONL logs by issue_utc, appending new_record if unseen."""
+    by_issue: dict[str, dict] = {}
+    extras: list[str] = []
+    for blob in (local_text, remote_text):
+        if not blob:
+            continue
+        for ln in blob.splitlines():
+            ln = ln.strip()
+            if not ln:
+                continue
             try:
-                last = json.loads(lines[-1])
-                if last.get("issue_utc") == record["issue_utc"]:
-                    return False
+                rec = json.loads(ln)
+                issue = rec.get("issue_utc")
+                if issue:
+                    prev = by_issue.get(issue)
+                    if prev is None or str(rec.get("generated_utc", "")) > str(prev.get("generated_utc", "")):
+                        by_issue[issue] = rec
+                else:
+                    extras.append(ln)
             except Exception:
-                pass
-    lines.append(json.dumps(record, separators=(",", ":")))
-    if len(lines) > MAX_LOG_LINES:
-        lines = lines[-MAX_LOG_LINES:]
+                extras.append(ln)
+
+    appended = False
+    if new_record is not None:
+        issue = new_record.get("issue_utc")
+        if issue:
+            if issue not in by_issue:
+                by_issue[issue] = new_record
+                appended = True
+        else:
+            extras.append(json.dumps(new_record, separators=(",", ":")))
+            appended = True
+
+    ordered = [
+        json.dumps(rec, separators=(",", ":"))
+        for _, rec in sorted(by_issue.items(), key=lambda kv: (kv[0], str(kv[1].get("generated_utc", ""))))
+    ]
+    lines = extras + ordered
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+    return lines, appended
+
+
+def append_log(log_path: Path, record: dict, remote_text: str = "") -> bool:
+    """Append one verification record (merging any remote log) if its issue_utc is not yet present."""
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    local_text = log_path.read_text(encoding="utf-8") if log_path.is_file() else ""
+    lines, appended = merge_log_records(local_text, remote_text, record, max_lines=MAX_LOG_LINES)
     log_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return True
+    return appended
 
 
 def main() -> int:
@@ -663,6 +774,9 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=OUT_JSON)
     ap.add_argument("--log", type=Path, default=OUT_LOG)
     ap.add_argument("--no-log", action="store_true")
+    ap.add_argument("--no-r2", action="store_true")
+    ap.add_argument("--r2-flag", type=Path, default=None, help="Write file when R2 publish succeeds")
+    ap.add_argument("--git-sync-flag", type=Path, default=None, help="Write file when git commit/push is needed")
     args = ap.parse_args()
 
     t0 = time.time()
@@ -671,6 +785,7 @@ def main() -> int:
     model_sha = hashlib.sha256(model_path.read_bytes()).hexdigest()[:12]
 
     now_utc = dt.datetime.now(dt.timezone.utc)
+    prev_age_min = prev_generated_age_min(args.out, now_utc)
     print(f"[coast_rain] Starting run at {now_utc.strftime('%Y-%m-%dT%H:%M:%SZ')}", flush=True)
 
     radar = fetch_radar_lags(now_utc)
@@ -685,6 +800,8 @@ def main() -> int:
     mf, present_models, mean_3x3 = build_model_feats(nwp["grid_3x3"], issue_utc)
     sc = build_scalars(nwp["aux"], issue_utc)
     print(f"[coast_rain] NWP models present: {len(present_models)}/8 ({', '.join(present_models)})", flush=True)
+
+    import onnxruntime as ort
 
     sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
     prob = sess.run(
@@ -755,7 +872,15 @@ def main() -> int:
     os.replace(tmp_out, args.out)
     print(f"[coast_rain] Wrote {args.out} ({args.out.stat().st_size / 1024:.1f} KB)", flush=True)
 
+    s3 = None
+    if not args.no_r2 and r2_configured():
+        try:
+            s3 = _r2_client()
+        except Exception as e:
+            print(f"[coast_rain] R2 client init failed ({type(e).__name__}: {e})", file=sys.stderr, flush=True)
+
     if not args.no_log:
+        remote_log = r2_download_text(s3, R2_LOG_KEY) if s3 is not None else ""
         coast_mask = np.array(grid["coast"], dtype=bool)
         log_record = {
             "issue_utc": payload["issue_utc"],
@@ -785,8 +910,27 @@ def main() -> int:
             },
             "nwp_3x3_mean_mm": [round(float(mean_3x3[k].mean()), 2) for k in range(LEADS)],
         }
-        appended = append_log(args.log, log_record)
+        appended = append_log(args.log, log_record, remote_text=remote_log)
         print(f"[coast_rain] Log {'appended' if appended else 'unchanged (same issue_utc)'}: {args.log}", flush=True)
+
+    r2_json_ok = False
+    r2_log_ok = args.no_log
+    if s3 is not None:
+        r2_json_ok = r2_upload_file(s3, args.out, R2_JSON_KEY, "application/json")
+        if not args.no_log and args.log.is_file():
+            r2_log_ok = r2_upload_file(s3, args.log, R2_LOG_KEY, "application/x-ndjson")
+        if r2_json_ok:
+            print(f"[coast_rain] R2 published -> {R2_PUBLIC_BASE}/{R2_JSON_KEY}", flush=True)
+
+    r2_all_ok = r2_json_ok and r2_log_ok
+    if args.r2_flag and r2_all_ok:
+        args.r2_flag.write_text("ok\n", encoding="utf-8")
+
+    need_git_sync = (not r2_all_ok) or (prev_age_min is None) or (prev_age_min >= GIT_SYNC_INTERVAL_MIN)
+    if args.git_sync_flag and need_git_sync:
+        args.git_sync_flag.write_text(f"r2_ok={r2_all_ok} prev_age_min={prev_age_min}\n", encoding="utf-8")
+    age_str = f"{prev_age_min:.1f}m" if prev_age_min is not None else "none"
+    print(f"[coast_rain] Git sync needed={need_git_sync} (prev_git_age={age_str}, r2_ok={r2_all_ok})", flush=True)
 
     for t in towns_out[:4]:
         pcs = ", ".join(f"+{h['lead_h']}h:{h['wet_pct']}%" for h in t["hourly_6h"])

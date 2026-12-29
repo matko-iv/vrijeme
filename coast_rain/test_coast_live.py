@@ -66,8 +66,8 @@ def test_scalars_shape_and_wind_sign():
 def test_log_dedup():
     with tempfile.TemporaryDirectory() as td:
         p = Path(td) / "log.jsonl"
-        r1 = {"issue_utc": "2026-12-31T12:00:00Z", "val": 1}
-        r2 = {"issue_utc": "2026-12-31T12:30:00Z", "val": 2}
+        r1 = {"issue_utc": "2026-12-31T12:00:00Z", "generated_utc": "2026-12-31T11:55:00Z", "val": 1}
+        r2 = {"issue_utc": "2026-12-31T12:30:00Z", "generated_utc": "2026-12-31T12:25:00Z", "val": 2}
         assert rc.append_log(p, r1) is True
         assert rc.append_log(p, r1) is False
         assert rc.append_log(p, r2) is True
@@ -75,9 +75,48 @@ def test_log_dedup():
         assert len(lines) == 2
 
 
+def test_merge_remote_log_preserves_intermediate_runs():
+    local = (
+        json.dumps({"issue_utc": "2026-12-31T12:00:00Z", "generated_utc": "2026-12-31T11:55:00Z", "v": 1})
+        + "\n"
+    )
+    remote = "\n".join([
+        json.dumps({"issue_utc": "2026-12-31T12:00:00Z", "generated_utc": "2026-12-31T11:55:00Z", "v": 1}),
+        json.dumps({"issue_utc": "2026-12-31T12:10:00Z", "generated_utc": "2026-12-31T12:05:00Z", "v": 2}),
+        json.dumps({"issue_utc": "2026-12-31T12:20:00Z", "generated_utc": "2026-12-31T12:15:00Z", "v": 3}),
+    ])
+    new_rec = {"issue_utc": "2026-12-31T12:30:00Z", "generated_utc": "2026-12-31T12:25:00Z", "v": 4}
+    lines, appended = rc.merge_log_records(local, remote, new_rec)
+    assert appended is True
+    issues = [json.loads(ln)["issue_utc"] for ln in lines]
+    assert issues == [
+        "2026-12-31T12:00:00Z",
+        "2026-12-31T12:10:00Z",
+        "2026-12-31T12:20:00Z",
+        "2026-12-31T12:30:00Z",
+    ]
+    # Re-running with an issue already present in remote must not duplicate
+    lines2, appended2 = rc.merge_log_records(local, remote, {"issue_utc": "2026-12-31T12:20:00Z", "v": 99})
+    assert appended2 is False
+    assert len(lines2) == 3
+
+
+def test_prev_generated_age_min():
+    now = dt.datetime(2026, 12, 31, 12, 30, tzinfo=dt.timezone.utc)
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "coast_rain.json"
+        assert rc.prev_generated_age_min(p, now) is None
+        p.write_text(json.dumps({"generated_utc": "2026-12-31T12:20:00Z"}), encoding="utf-8")
+        assert abs(rc.prev_generated_age_min(p, now) - 10.0) < 1e-6
+        p.write_text(json.dumps({"generated_utc": "2026-12-31T12:00:00Z"}), encoding="utf-8")
+        assert abs(rc.prev_generated_age_min(p, now) - 30.0) < 1e-6
+
+
 if __name__ == "__main__":
     test_grid_metadata()
     test_model_feats_fractional_interpolation()
     test_scalars_shape_and_wind_sign()
     test_log_dedup()
+    test_merge_remote_log_preserves_intermediate_runs()
+    test_prev_generated_age_min()
     print("All coast_rain live tests passed.")

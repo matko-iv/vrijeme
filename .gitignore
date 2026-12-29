@@ -10,6 +10,7 @@ forecast_output/*
 trained_models_v2/api_cache/
 .idea/
 .vscode/
+.wrangler/
 *.egg-info/
 dist/
 build/
