@@ -34,7 +34,8 @@ const api = new Function(src + `
     return { nowcastHour, nowcastCellMm, gateWeatherCode, nowcastFresh, nowcastIntensityCode,
              nowcastImminent, nowcastImminentCode, nowcastNowRate, escalateCloud, cloudToCode,
              cellIsCurrentHour, HOUR_COVER_MIN, rainCellParts, POSSIBLE_RAIN_POP,
-             setState: (ns, rs) => { nowcastState = ns; radarState = rs; } };
+             coastNetFresh, coastNetHour, coastNetCell, COAST_NET_RAIN_POP, COAST_NET_HEAVY_POP,
+             setState: (ns, rs, cs) => { nowcastState = ns; radarState = rs; coastNetState = cs || null; } };
 `)();
 
 let failures = 0;
@@ -322,6 +323,59 @@ rp = api.rainCellParts(2.2, null);
 eq(rp.rain, '2.2mm', 'JSON without PoP: old amount text');
 eq(rp.pop + String(rp.possible), 'false', 'JSON without PoP: no PoP line, not dimmed');
 eq(api.rainCellParts(NaN, 0.5).rain, '', 'missing amount: nothing shown');
+
+// 10. coast_net_2026 clock-hour overlap blending and cell reconciliation (winter CET).
+const CN_GEN = Date.parse('2026-12-31T09:21:50Z');
+const csSample = {
+    generated_utc: '2026-12-31T09:21:50Z',
+    radar_ok: true,
+    towns: [{
+        name: 'Budva',
+        hourly_6h: [
+            { lead_h: 1, start_utc: '2026-12-31T09:25:00Z', end_utc: '2026-12-31T10:25:00Z', wet_pct: 12, heavy_pct: 0 },
+            { lead_h: 2, start_utc: '2026-12-31T10:25:00Z', end_utc: '2026-12-31T11:25:00Z', wet_pct: 48, heavy_pct: 10 },
+            { lead_h: 3, start_utc: '2026-12-31T11:25:00Z', end_utc: '2026-12-31T12:25:00Z', wet_pct: 80, heavy_pct: 60 },
+            { lead_h: 4, start_utc: '2026-12-31T12:25:00Z', end_utc: '2026-12-31T13:25:00Z', wet_pct: 20, heavy_pct: 0 },
+            { lead_h: 5, start_utc: '2026-12-31T13:25:00Z', end_utc: '2026-12-31T14:25:00Z', wet_pct: 15, heavy_pct: 0 },
+            { lead_h: 6, start_utc: '2026-12-31T14:25:00Z', end_utc: '2026-12-31T15:25:00Z', wet_pct: 10, heavy_pct: 0 },
+        ],
+    }],
+};
+at(CN_GEN + 5 * 60000, () => {
+    eq(api.coastNetFresh(csSample), true, 'coast_net: fresh with radar_ok=true');
+    eq(api.coastNetFresh({ ...csSample, radar_ok: false }), false, 'coast_net: radar_ok=false is rejected');
+    eq(api.coastNetFresh(csSample, CN_GEN + 90 * 60000), false, 'coast_net: 90 min old is stale');
+
+    // 11:00 CET = 10:00-11:00Z: 25 min of lead 1 (12%) + 35 min of lead 2 (48%) -> (25*12 + 35*48)/60 = 33.0%
+    const h11 = api.coastNetHour(csSample, '2026-12-31T11:00:00');
+    eq(h11 && h11.covered_min, 60, 'coast_net: 11:00 CET has full 60-min overlap');
+    eq(h11 && Math.round(h11.pop * 100), 33, 'coast_net: 11:00 CET blends 25m@12% + 35m@48% -> 33%');
+
+    // 12:00 CET = 11:00-12:00Z: 25m@48% + 35m@80% = 66.7%, heavy 25m@10% + 35m@60% = 39.2%
+    const h12 = api.coastNetHour(csSample, '2026-12-31T12:00:00');
+    eq(h12 && Math.round(h12.pop * 100), 67, 'coast_net: 12:00 CET blends 25m@48% + 35m@80% -> 67%');
+
+    // 16:00 CET = 15:00-16:00Z: only 25 min overlap (< 30 min minimum) -> null
+    eq(api.coastNetHour(csSample, '2026-12-31T16:00:00'), null, 'coast_net: <30 min tail overlap returns null');
+
+    // Cell reconciliation: strip false-alarm v8 rain when coast_net < 35%
+    const stripped = api.coastNetCell({ code: 63, mm: 1.3, pop: 0.78 }, 80, { pop: 0.25, heavy: 0.02 });
+    eq(stripped.code, 3, 'coast_net: low chance strips v8 rain icon to cloud');
+    eq(stripped.mm, 0, 'coast_net: low chance clears v8 rain mm');
+    eq(stripped.pop, 0.25, 'coast_net: low chance keeps calibrated pop');
+
+    // Keep thunderstorm warning even when coast_net wet chance is low
+    const keptStorm = api.coastNetCell({ code: 95, mm: 2.0, pop: 0.7 }, 90, { pop: 0.20, heavy: 0.0 });
+    eq(keptStorm.code, 95, 'coast_net: thunderstorm warning stays');
+
+    // Upgrade dry v8 cell when coast_net sees rain (>= 35%) and heavy rain (>= 50%)
+    const lightUp = api.coastNetCell({ code: 2, mm: 0, pop: 0.1 }, 50, { pop: 0.45, heavy: 0.10 });
+    eq(lightUp.code, 61, 'coast_net: >=35% upgrades dry v8 cell to light rain (61)');
+    eq(lightUp.pop, 0.45, 'coast_net: passes updated 45% pop');
+    const heavyUp = api.coastNetCell({ code: 61, mm: 0.8, pop: 0.4 }, 80, { pop: 0.82, heavy: 0.55 });
+    eq(heavyUp.code, 63, 'coast_net: >=50% heavy upgrades light rain to moderate rain (63)');
+    eq(heavyUp.mm, 0.8, 'coast_net: preserves v8 conditional mm when raining');
+});
 
 if (failures) { console.error(`\n${failures} test(s) failed`); process.exit(1); }
 console.log('\nall tests passed');

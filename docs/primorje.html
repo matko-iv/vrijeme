@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Kiša na primorju (probna verzija) – Matija Ivanović</title>
+    <title>Kiša na primorju – Matija Ivanović</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
@@ -45,6 +45,7 @@
         .site-header nav { display: flex; flex-wrap: wrap; gap: 2px; }
         .site-header nav a { padding: 6px 12px; border-radius: 999px; transition: background 0.15s, color 0.15s; }
         .site-header nav a:hover { background: #f3f5f8; color: #24292e; text-decoration: none; }
+        .site-header nav a.active { background: #0366d6; color: #ffffff; font-weight: 600; }
 
         .tag-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
         .tag {
@@ -250,15 +251,17 @@
         <a href="/" class="site-name">Matija Ivanović</a>
         <nav>
             <a href="forecast.html">Live Prognoza</a>
+            <a href="primorje.html" class="active" aria-current="page">Primorje</a>
             <a href="index.html">Analiza</a>
             <a href="dugorocne-najave.html">Dugoročne najave</a>
             <a href="https://matko-iv.github.io/blog/">Blog</a>
             <a href="https://github.com/matko-iv/vrijeme" target="_blank" rel="noreferrer">GitHub</a>
+            <a href="mailto:ivanovicmatija2007@gmail.com">Kontakt</a>
         </nav>
     </div>
 
     <div class="tag-row">
-        <span class="tag">Probna verzija · coast_net_2026</span>
+        <span class="tag">coast_net_2026 · radar + 8 modela</span>
         <span class="status-pill" id="statusPill"><span class="dot"></span> Učitavam...</span>
     </div>
     <h1>Kiša na primorju</h1>
@@ -299,7 +302,7 @@
     <h2>Pregled za narednih 48 sati (8 modela)</h2>
     <div class="card" id="table48h"><p class="muted" style="margin:0">Učitavam...</p></div>
 
-    <h2>O probnom modelu</h2>
+    <h2>O modelu</h2>
     <p class="muted">
         <strong>coast_net_2026</strong> je neuronska mreža (ansambl od 3 U-Net modela) trenirana na DHMZ radaru Uljenje (2023–2026)
         i 8 numeričkih modela (ECMWF IFS, ICON, ICON-2I, GFS, Météo-France, UKMO, DMI, KNMI) uz 700 hPa vjetar, CAPE i reljef.
@@ -775,7 +778,7 @@ async function fetchCoastData() {
                 best = d;
             }
             const ageMin = (Date.now() - Date.parse(d.generated_utc)) / 60000;
-            if (ageMin < 45) return best;
+            if (ageMin < 20) return best;
         } catch (e) {
             console.warn('Coast data fetch failed:', base, e);
         }

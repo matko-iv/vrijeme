@@ -956,6 +956,7 @@
         <a href="/" class="site-name">Matija Ivanović</a>
         <nav>
             <a href="forecast.html" class="active" aria-current="page">Live Prognoza</a>
+            <a href="primorje.html">Primorje</a>
             <a href="index.html">Analiza</a>
             <a href="dugorocne-najave.html">Dugoročne najave</a>
             <a href="https://matko-iv.github.io/blog/">Blog</a>
@@ -968,7 +969,7 @@
     <p class="page-intro">Vremenska prognoza za Budvu · <a href="index.html">Poruka autora</a></p>
     <p class="release-note">Verzija 8, od 22. decembra 2026. <a href="index.html#model-v8">Šta je novo</a></p>
     <div class="generated-time" id="genTime"></div>
-    <p class="forecast-note">Prognoza važi isključivo za Budvu. Sezonske najave za zimu i El Niño: <a href="dugorocne-najave.html">Dugoročne najave</a>.</p>
+    <p class="forecast-note">Prognoza važi za Budvu (kiša 1–6 h pojačana radarom putem <a href="primorje.html">coast_net_2026</a>). Sezonske najave: <a href="dugorocne-najave.html">Dugoročne najave</a>.</p>
 
     <div id="app">
         <div class="loading">
@@ -1069,6 +1070,88 @@ let radarState = null;
 // SKALA NOWCAST (DGMR) forecast status — the PRIMARY near-term driver now; SKALA
 // RAIN is only the fallback when the nowcast is missing/stale. Set by refreshRadar().
 let nowcastState = null;
+// coast_net_2026 (live Uljenje radar + 8 NWP models) — drives Budva's +1h..+6h rain
+// probability and icons outside SKALA NOWCAST's ~80-min window. Set by refreshRadar().
+let coastNetState = null;
+const COAST_NET_MAX_AGE_MIN = 75;
+const COAST_NET_RAIN_POP = 0.35;      // >= 35%: show rain icon (matches coast_net CSI cut & gauge)
+const COAST_NET_HEAVY_POP = 0.50;     // >= 50% chance of >= 1 mm/h: upgrade light rain -> 63 (Kiša)
+const COAST_NET_MIN_OVERLAP_MIN = 30;
+
+function coastNetFresh(cs, nowMs) {
+    const now = nowMs != null ? nowMs : Date.now();
+    // Require radar_ok: coast_net_2026 was always trained with live lag-0 radar, so an
+    // all-zero radar fallback is out-of-distribution; fall back to v8 when radar is down.
+    if (!cs || !cs.radar_ok || !cs.generated_utc || !Array.isArray(cs.towns)) return false;
+    const t = Date.parse(cs.generated_utc);
+    if (isNaN(t)) return false;
+    const ageMin = (now - t) / 60000;
+    return ageMin >= -5 && ageMin <= COAST_NET_MAX_AGE_MIN;
+}
+
+// Time-overlap weighted Budva wet/heavy probabilities for one local clock hour [datetime, +1h).
+// coast_net_2026 windows start at issue_utc (e.g. :25), so adjacent windows are blended by
+// exact minute overlap (DST-safe via epoch ms). Requires >= 30 min overlap.
+function coastNetHour(cs, datetime, nowMs) {
+    if (!coastNetFresh(cs, nowMs) || !datetime) return null;
+    const budva = cs.towns.find(t => t && t.name === 'Budva');
+    if (!budva || !Array.isArray(budva.hourly_6h)) return null;
+    const t0 = new Date(datetime).getTime();
+    if (isNaN(t0)) return null;
+    const t1 = t0 + 3600000;
+    let totOv = 0, wetSum = 0, heavySum = 0;
+    for (const h of budva.hourly_6h) {
+        const s = Date.parse(h.start_utc), e = Date.parse(h.end_utc);
+        if (isNaN(s) || isNaN(e) || h.wet_pct == null) continue;
+        const ov = Math.max(0, Math.min(t1, e) - Math.max(t0, s));
+        if (ov <= 0) continue;
+        totOv += ov;
+        wetSum += ov * (Number(h.wet_pct) / 100);
+        heavySum += ov * (Number(h.heavy_pct || 0) / 100);
+    }
+    if (totOv < COAST_NET_MIN_OVERLAP_MIN * 60000) return null;
+    return {
+        pop: wetSum / totOv,
+        heavy: heavySum / totOv,
+        covered_min: Math.round(totOv / 60000),
+    };
+}
+
+// Reconcile a model hourly cell { code, mm, pop } with coast_net_2026's calibrated
+// rain chance cn = { pop, heavy }. Keeps v8's conditional mm when raining and never
+// strips a thunderstorm warning (code >= 95).
+function coastNetCell(cell, cloud, cn) {
+    if (!cn) return cell;
+    const pct = Math.round(cn.pop * 100);
+    const heavyPct = Math.round((cn.heavy || 0) * 100);
+    const heavyNote = heavyPct >= 15 ? ` (${heavyPct}% za jaču ≥1 mm)` : '';
+    if (cn.pop >= COAST_NET_RAIN_POP) {
+        let code = wcSeverity(cell.code) > 0 ? cell.code : 61;
+        if (cn.heavy >= COAST_NET_HEAVY_POP && wcSeverity(code) < wcSeverity(63)) code = 63;
+        const mmNote = (cell.mm != null && !isNaN(cell.mm) && cell.mm > 0.05)
+            ? `, oko ${cell.mm.toFixed(1)} mm ako padne` : '';
+        return {
+            code,
+            mm: cell.mm,
+            pop: cn.pop,
+            coastTitle: `coast_net_2026 (radar + 8 modela): ${pct}% šanse za kišu${heavyNote}${mmNote}.`,
+        };
+    }
+    if (cell.code >= 95) {
+        return {
+            code: cell.code,
+            mm: cell.mm,
+            pop: cn.pop,
+            coastTitle: `coast_net_2026: ${pct}% šanse za kišu (upozorenje na grmljavinu ostaje).`,
+        };
+    }
+    return {
+        code: isRainCode(cell.code) ? cloudToCode(cloud) : cell.code,
+        mm: 0,
+        pop: cn.pop,
+        coastTitle: `coast_net_2026 (radar + 8 modela): mala šansa za kišu (${pct}%).`,
+    };
+}
 function nowcastFresh(ns) {
     // the forecast BASE time (not the run time) must be within the ~80-min skill
     // window — an old run can't drive 'now', and this also rejects a stale/demo file.
@@ -1341,17 +1424,23 @@ function applyRadarGating() {
         if (desc) desc.textContent = WMO_DESCS[code0] || desc.textContent;
     }
     const hintCells = [];
+    const coastActive = coastNetFresh(coastNetState);
     document.querySelectorAll('.hourly-cell[data-code]').forEach(cell => {
         const isNow = cellIsCurrentHour(cell.dataset.datetime);
         cell.classList.toggle('is-now', isNow);
         const hour = +cell.dataset.hour;
         const cloud = cell.dataset.cloud === '' ? null : +cell.dataset.cloud;
         const popAttr = cell.dataset.pop;
-        const fixed = gaugeCell({ code: +cell.dataset.code, mm: parseFloat(cell.dataset.mm),
-                                  pop: popAttr == null || popAttr === '' ? null : parseFloat(popAttr) },
-                                cloud, gaugeFor(cell.dataset.datetime));
-        const code = fixed.code;
+        const rawCell = { code: +cell.dataset.code, mm: parseFloat(cell.dataset.mm),
+                          pop: popAttr == null || popAttr === '' ? null : parseFloat(popAttr) };
         const bucket = nowcastHour(nowcastState, cell.dataset.datetime);
+        const hasDgmr = nowcastFresh(nowcastState) && nowcastHasPeaks(bucket);
+        // Priority: DGMR (0-80 min) > current-hour gauge/radar > coast_net_2026 (+1h..+6h) > +1h gauge > v8.
+        const cn = (!hasDgmr && !isNow && coastActive) ? coastNetHour(coastNetState, cell.dataset.datetime) : null;
+        const fixed = cn
+            ? coastNetCell(rawCell, cloud, cn)
+            : gaugeCell(rawCell, cloud, gaugeFor(cell.dataset.datetime));
+        const code = fixed.code;
         const iconEl = cell.querySelector('.h-icon');
         let cellCode = gateWeatherCode(code, cloud, bucket, isNow, radarState);
         if (imminent && isNow && wcSeverity(cellCode) === 0) cellCode = imminentCode;  // raining NOW -> force rain
@@ -1366,10 +1455,20 @@ function applyRadarGating() {
         hintCells.push({ datetime: cell.dataset.datetime, rain: wcSeverity(cellCode) > 0,
                          pop: wet ? 1 : mm != null ? 0 : fixed.pop });
         if (fixed.title) parts.title = fixed.title;
-        // Rain only the gauge expects has no model amount, so the cell shows the chance alone.
-        if (!parts.rain && fixed.pop >= GAUGE_RAIN_POP) parts.pop = `moguća ${Math.round(fixed.pop * 100)}%`;
-        // Dim only the model's own uncertain rain: not when SKALA supplies the mm or
-        // upgraded the code (rain is falling or about to), nor once it stripped the rain.
+        else if (fixed.coastTitle) parts.title = fixed.coastTitle;
+        // Rain only the gauge or coast_net expects has no model amount, so show the chance alone.
+        if (!parts.rain && fixed.pop != null && fixed.pop >= GAUGE_RAIN_POP && wcSeverity(cellCode) > 0) {
+            const pct = Math.round(fixed.pop * 100);
+            if (pct < Math.round(POSSIBLE_RAIN_POP * 100)) {
+                parts.pop = `moguća ${pct}%`;
+                parts.possible = true;
+            } else {
+                parts.pop = `${pct}%`;
+                parts.possible = false;
+            }
+        }
+        // Dim only uncertain rain: not when SKALA supplies the mm or upgraded the code
+        // (rain is falling or about to), nor once it stripped the rain.
         const possible = parts.possible && mm == null && wcSeverity(cellCode) > 0
                          && wcSeverity(cellCode) <= wcSeverity(code);
         if (iconEl) {
@@ -1381,17 +1480,22 @@ function applyRadarGating() {
             rainEl.style.color = '#0366d6';
             rainEl.title = 'SKALA NOWCAST (DGMR) — kiša u ovom satu (pokriveno ' +
                            (bucket.covered_min || 0) + ' od 60 min)';
-            if (popEl) popEl.textContent = '';
+            if (popEl) { popEl.textContent = ''; popEl.removeAttribute('title'); }
         } else if (rainEl) {
             // render() runs once, this every 120 s: a cell overridden earlier can fall out
-            // of the horizon as the base advances, so put the NWP mm back instead of
-            // leaving a stale nowcast number (and its "pokriveno N od 60 min" tooltip).
+            // of the horizon as the base advances, so put the NWP/coast_net text back.
             rainEl.textContent = parts.rain;
             rainEl.style.color = '';
             if (parts.title) rainEl.title = parts.title;
             else rainEl.removeAttribute('title');
-            if (popEl) popEl.textContent = parts.pop;
+            if (popEl) {
+                popEl.textContent = parts.pop;
+                if (parts.title) popEl.title = parts.title;
+                else popEl.removeAttribute('title');
+            }
         }
+        if (fixed.coastTitle && !mm) cell.title = fixed.coastTitle;
+        else cell.removeAttribute('title');
     });
     const hintBox = document.getElementById('rainHints');
     if (hintBox) {
@@ -1401,6 +1505,18 @@ function applyRadarGating() {
             return p;
         }));
     }
+    const cnNote = document.getElementById('coastNetNote');
+    if (cnNote) {
+        if (coastActive) {
+            const hm = new Intl.DateTimeFormat('en-GB', {
+                timeZone: 'Europe/Podgorica', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+            }).format(new Date(coastNetState.generated_utc));
+            cnNote.innerHTML = `Kiša 1–6 h: <strong>coast_net_2026</strong> (radar + 8 modela, ${hm}) · <a href="primorje.html">Mapa kiše za cijelo primorje →</a>`;
+        } else {
+            cnNote.innerHTML = '<a href="primorje.html">Mapa kiše za primorje (Herceg Novi – Bar) →</a>';
+        }
+    }
+    if (currentChart && activeChartType === 'precip') drawChart('precip');
 }
 
 function dailyIconKey(iconField) {
@@ -2481,6 +2597,7 @@ function maeToAccuracy(param, mae) {
 }
 
 let currentChart = null;
+let activeChartType = 'temp';
 let forecastData = null;
 let currentUv = null;          // live UV index (Open-Meteo); shown in the card only when > 7
 let uvByHour = {};             // "YYYY-MM-DDTHH" (local) -> uv_index, for the hourly strip
@@ -2933,7 +3050,7 @@ function render(data) {
             <span class="h-uv" style="display:none"></span>
         </div>`;
     });
-    html += '</div></div><div id="rainHints" class="forecast-note rain-hints"></div>';
+    html += '</div></div><div id="rainHints" class="forecast-note rain-hints"></div><div id="coastNetNote" class="forecast-note" style="margin-top:4px"></div>';
 
     // ECC-scenario window probabilities (temporally coherent PoP)
     if (data.precip_scenarios) {
@@ -3286,6 +3403,7 @@ function updateCompass(dir, spd) {
 }
 
 function drawChart(type) {
+    activeChartType = type;
     if (currentChart) currentChart.destroy();
 
     const compassEl = document.getElementById('windCompass');
@@ -3375,9 +3493,17 @@ function drawChart(type) {
         const b25 = band('temperature_2m_q25', 'rgba(215,58,73,0.16)'); b25.fill = '-1';
         configs.temp.datasets = [b95, b05, b75, b25, ...configs.temp.datasets];
     }
-    if (hours.some(h => h.precipitation_pop != null)) {
-        configs.precip.datasets.push({ type: 'line', label: 'PoP (%)',
-            data: hours.map(h => h.precipitation_pop != null ? Math.round(h.precipitation_pop * 100) : null),
+    if (hours.some(h => h.precipitation_pop != null) || coastNetFresh(coastNetState)) {
+        const cnActive = coastNetFresh(coastNetState);
+        const popData = hours.map(h => {
+            const cn = (cnActive && !cellIsCurrentHour(h.datetime))
+                ? coastNetHour(coastNetState, h.datetime) : null;
+            if (cn) return Math.round(cn.pop * 100);
+            return h.precipitation_pop != null ? Math.round(h.precipitation_pop * 100) : null;
+        });
+        configs.precip.datasets.push({ type: 'line',
+            label: cnActive ? 'PoP (%) · coast_net 1–6 h' : 'PoP (%)',
+            data: popData,
             borderColor: '#28a745', backgroundColor: 'transparent', yAxisID: 'y1',
             pointRadius: 0, borderWidth: 2, tension: 0.3 });
         configs.precip.y1 = true;
@@ -3888,6 +4014,26 @@ async function fetchNowcastData() {
     return null;
 }
 
+const COAST_RAIN_URLS = [
+    'https://pub-3d539da10a4c4aa8a3f0048f8dcb067c.r2.dev/coast_rain.json',  // R2 (instant)
+    'forecast_data/coast_rain.json',                                        // GH Pages fallback
+];
+async function fetchCoastNetData() {
+    const bust = '?v=' + Math.floor(Date.now() / 30000);
+    let best = null;
+    for (const url of COAST_RAIN_URLS) {
+        try {
+            const r = await fetch(url + bust, { cache: 'no-store' });
+            if (!r.ok) continue;
+            const j = await r.json();
+            if (!j || !j.generated_utc || !Array.isArray(j.towns)) continue;
+            if (!best || Date.parse(j.generated_utc) > Date.parse(best.generated_utc)) best = j;
+            if ((Date.now() - Date.parse(j.generated_utc)) / 60000 < 20) return best;
+        } catch (e) { /* try next */ }
+    }
+    return best;
+}
+
 // SKALA NOWCAST drives the verdict line; SKALA RAIN (binary 'pada/ne pada SADA') is
 // the fallback only when the nowcast is missing or older than its ~80-min skill window.
 function renderStatusLine() {
@@ -3909,9 +4055,10 @@ function renderStatusLine() {
 }
 
 async function refreshRadar() {
-    const [rdata, ndata] = await Promise.all([fetchRadarData(), fetchNowcastData()]);
+    const [rdata, ndata, cdata] = await Promise.all([fetchRadarData(), fetchNowcastData(), fetchCoastNetData()]);
     radarState = rdata ? parseRadarState(rdata) : null;
     nowcastState = (ndata && ndata.ok) ? ndata : null;
+    coastNetState = cdata || coastNetState;
     // SKALA not running: read the DHMZ radar image here instead.
     if (!nowcastFresh(nowcastState) && !radarFresh(radarState)) {
         const live = await fetchDhmzState();
