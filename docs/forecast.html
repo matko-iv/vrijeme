@@ -2914,11 +2914,19 @@ function buildPageVerdict(data, live, nowMs) {
     const rawHours = (data && data.hourly_forecast) || [];
     const stCorr = stationCorrections(rawHours, st, now);
     const gauge = stationRain(rawHours, st, now);
+    const stRain = (st && st.rain_mm && Math.abs(now / 60000 - st.epoch / 60) <= STATION_MAX_AGE_MIN)
+        ? st.rain_mm : null;
     const gaugeWet = stationRainingNow(st, now);
-    const gaugeCode = gaugeWet ? nowcastIntensityCode(st.rain_mm.last_10min * 6) : 0;
+    // Steady light rain (1 tip in 10 min AND >=2 tips in 20 min) is real active rain at Budva
+    // even when below the 2-tips-in-10-min threshold.
+    const gaugeActiveRain = gaugeWet || !!(stRain && stRain.last_10min >= 0.2 && stRain.last_20min >= 0.5);
+    const gaugeCode = gaugeActiveRain
+        ? nowcastIntensityCode(Math.max(stRain.last_10min * 6, stRain.last_20min * 3)) : 0;
     const imminent = nowcastImminent(ns, rs, now);
     const imminentCode = imminent ? nowcastImminentCode(ns, now) : null;
     const nsFresh = nowcastFresh(ns, now);
+    const nsNowRate = nsFresh ? nowcastNowRate(ns, now) : null;
+    const nsSaysRainNow = !!(nsFresh && ns.verdict && ns.verdict.state === 'RAIN_NOW');
     const rsFresh = radarFresh(rs);
     const coastActive = coastNetFresh(cs, now);
 
@@ -2956,6 +2964,7 @@ function buildPageVerdict(data, live, nowMs) {
         const hasDgmr = nsFresh && nowcastHasPeaks(bucket);
         // Priority: DGMR (0-80 min) > current-hour gauge/radar > coast_net_2026 (+1h..+6h) > +1h gauge > v8.
         const cn = (!hasDgmr && !isNow && coastActive) ? coastNetHour(cs, h.datetime, now) : null;
+        const gRaw = gauge[h.datetime] || null;
         const g = cn ? null : gaugeFor(h.datetime, isNow, hasDgmr);
 
         let fixed, source;
@@ -2974,29 +2983,42 @@ function buildPageVerdict(data, live, nowMs) {
         if (hasDgmr) source = 'dgmr';
         else if (isNow && rsFresh && source === 'model') source = 'radar';
         if (imminent && isNow && wcSeverity(cellCode) === 0) { cellCode = imminentCode; source = 'dgmr'; }
-        if (gaugeWet && isNow && wcSeverity(cellCode) < wcSeverity(gaugeCode)) { cellCode = gaugeCode; source = 'gauge'; }
+        // Keep light rain on the current hour while SKALA NOWCAST's own state is RAIN_NOW
+        // and the Budva pixel still shows active light rain (>= 0.05 mm/h) — avoids flipping
+        // to "Oblačno" right above "SKALA NOWCAST: kiša nad Budvom".
+        if (isNow && nsSaysRainNow && nsNowRate && nsNowRate.pt >= 0.05 && wcSeverity(cellCode) === 0) {
+            cellCode = 61;
+            source = 'dgmr';
+        }
+        if (gaugeActiveRain && isNow && wcSeverity(cellCode) < wcSeverity(gaugeCode)) {
+            cellCode = gaugeCode;
+            source = 'gauge';
+        }
 
         const dgmrMm = nowcastCellMm(bucket, isNow, ns, now);
+        const measuredNow = (isNow && gRaw && gRaw.measured >= 0.2) ? gRaw.measured : 0;
         const isRain = wcSeverity(cellCode) > 0;
         let effectiveMm, effectivePop, rainText, popText, rainColor = '', title = '', possible = false, wet = false;
 
         if (dgmrMm != null) {
-            effectiveMm = isRain ? dgmrMm : 0;
-            if (isNow && g && g.measured >= 0.2) effectiveMm = Math.max(effectiveMm, g.measured);
-            wet = effectiveMm > 0.05 || (isNow && (gaugeWet || imminent));
+            effectiveMm = isRain ? Math.max(dgmrMm, measuredNow) : 0;
+            wet = effectiveMm > 0.05 || (isNow && (gaugeActiveRain || imminent));
             effectivePop = wet ? 1 : 0;
             rainText = effectiveMm > 0.05 ? effectiveMm.toFixed(1) + 'mm' : '';
             popText = '';
             rainColor = '#0366d6';
-            title = 'SKALA NOWCAST (DGMR) — kiša u ovom satu (pokriveno ' +
-                    (bucket.covered_min || 0) + ' od 60 min)';
+            title = measuredNow > dgmrMm
+                ? `Stanica IBUDVA5 je u ovom satu izmjerila ${measuredNow.toFixed(1)} mm (SKALA NOWCAST).`
+                : 'SKALA NOWCAST (DGMR) — kiša u ovom satu (pokriveno ' +
+                  (bucket.covered_min || 0) + ' od 60 min)';
             possible = false;
         } else {
-            effectiveMm = isRain ? (fixed.mm != null && !isNaN(fixed.mm) ? fixed.mm : 0) : 0;
+            effectiveMm = isRain ? Math.max(fixed.mm != null && !isNaN(fixed.mm) ? fixed.mm : 0, measuredNow) : 0;
             effectivePop = fixed.pop;
             const parts = rainCellParts(effectiveMm, effectivePop);
-            wet = Boolean(fixed.title) || (isNow && (gaugeWet || imminent));
+            wet = Boolean(fixed.title) || measuredNow >= 0.2 || (isNow && (gaugeActiveRain || imminent));
             if (fixed.title) parts.title = fixed.title;
+            else if (measuredNow >= 0.2) parts.title = `Stanica IBUDVA5 je u ovom satu izmjerila ${measuredNow.toFixed(1)} mm.`;
             else if (fixed.coastTitle) parts.title = fixed.coastTitle;
             if (!parts.rain && effectivePop != null && effectivePop >= GAUGE_RAIN_POP && isRain) {
                 const pct = Math.round(effectivePop * 100);
@@ -3059,6 +3081,51 @@ function buildPageVerdict(data, live, nowMs) {
         pop: h.wet ? 1 : (h.source === 'dgmr' ? 0 : h.precipitation_pop),
     })), now);
 
+    // Unified status line for #radarStatusLine — strictly reconciled with current.isRain
+    // so the hero icon/description ("Oblačno" vs "Slaba kiša") and the status line right
+    // underneath it can never contradict each other.
+    let statusLine = null;
+    if (nsFresh) {
+        const v = ns.verdict || {};
+        const ageMin = Math.max(0, Math.round((now - ns.base_epoch_ms) / 60000));
+        const age = ' · podatak star ' + ageMin + ' min';
+        const LINK = '<a href="https://matko-iv.github.io/budva-radar/nowcast-compare.html">SKALA NOWCAST</a>: ';
+        const curRain = Boolean(current && current.isRain);
+        if (curRain) {
+            if (v.state === 'RAIN_NOW') {
+                statusLine = { color: '#1565c0', weight: '700', html: LINK + (v.line_sr || 'kiša nad Budvom') + age };
+            } else if (gaugeActiveRain && stRain) {
+                statusLine = {
+                    color: '#1565c0', weight: '700',
+                    html: `${LINK}pada kiša u Budvi (stanica IBUDVA5: ${stRain.last_10min.toFixed(1)} mm u zadnjih 10 min, ${stRain.this_hour.toFixed(1)} mm ovog sata)${age}`,
+                };
+            } else {
+                const rateTxt = nsNowRate && nsNowRate.pt >= 0.2 ? ` (~${nsNowRate.pt.toFixed(1)} mm/h)` : '';
+                statusLine = { color: '#1565c0', weight: '700', html: `${LINK}pada kiša nad Budvom${rateTxt}${age}` };
+            }
+        } else if (v.state === 'RAIN_NOW') {
+            // Base frame had RAIN_NOW earlier, but at current age both nowcast & gauge are dry.
+            const nextWet = (ns.series || []).find(s => s.lead_min > ageMin && (s.point_mmh || 0) >= 0.2);
+            if (nextWet) {
+                const eta = Math.max(5, Math.round(nextWet.lead_min - ageMin));
+                statusLine = { color: '#bf360c', weight: '600', html: `${LINK}trenutno bez kiše — nova kiša za ~${eta} min${age}` };
+            } else if (nsNowRate && nsNowRate.dc >= 0.2) {
+                statusLine = { color: '#1565c0', weight: '600', html: `${LINK}trenutno bez kiše nad Budvom (padavine u blizini)${age}` };
+            } else {
+                statusLine = { color: '#2e7d32', weight: '400', html: `${LINK}trenutno bez kiše nad Budvom${age}` };
+            }
+        } else {
+            const color = v.state === 'RAIN_SOON' ? '#bf360c' : '#2e7d32';
+            const weight = v.state === 'NO_RAIN' ? '400' : '700';
+            statusLine = { color, weight, html: LINK + (v.line_sr || '—') + age };
+        }
+    } else if (current && current.isRain && gaugeActiveRain && stRain && !(rsFresh && rs.rainAtLocation)) {
+        statusLine = {
+            color: '#1565c0', weight: '700',
+            html: `Stanica IBUDVA5: <b>pada kiša u Budvi</b> (${stRain.last_10min.toFixed(1)} mm u zadnjih 10 min, ${stRain.this_hour.toFixed(1)} mm ovog sata)`,
+        };
+    }
+
     return {
         nowMs: now,
         hours,
@@ -3066,6 +3133,7 @@ function buildPageVerdict(data, live, nowMs) {
         warnings,
         days,
         hints,
+        statusLine,
         coastNetActive: coastActive,
         coastNetGeneratedUtc: coastActive ? cs.generated_utc : null,
         stationLocalTime: (st && st.local_time) || null,
@@ -4268,24 +4336,19 @@ async function fetchCoastNetData() {
     return best;
 }
 
-// SKALA NOWCAST drives the verdict line; SKALA RAIN (binary 'pada/ne pada SADA') is
-// the fallback only when the nowcast is missing or older than its ~80-min skill window.
+// Status line comes directly from the unified verdict (currentVerdict.statusLine)
+// so it can never disagree with the current-weather icon/description above it.
 function renderStatusLine() {
     const el = document.getElementById('radarStatusLine');
     if (!el) return;
-    if (nowcastFresh(nowcastState)) {
-        const v = nowcastState.verdict || {};
-        const ageMin = Math.round((Date.now() - nowcastState.base_epoch_ms) / 60000);
-        const age = ' · podatak star ' + ageMin + ' min';
-        const LINK = '<a href="https://matko-iv.github.io/budva-radar/nowcast-compare.html">SKALA NOWCAST</a>: ';
-        const color = v.state === 'RAIN_NOW' ? '#1565c0'
-                    : v.state === 'RAIN_SOON' ? '#bf360c' : '#2e7d32';
-        el.style.color = color;
-        el.style.fontWeight = (v.state === 'NO_RAIN') ? '400' : '700';
-        el.innerHTML = LINK + (v.line_sr || '—') + age;
+    const sl = currentVerdict && currentVerdict.statusLine;
+    if (sl) {
+        el.style.color = sl.color;
+        el.style.fontWeight = sl.weight;
+        el.innerHTML = sl.html;
         return;
     }
-    renderRadarStatusLine(radarState);              // fallback: SKALA RAIN (current state)
+    renderRadarStatusLine(radarState);              // fallback: SKALA RAIN / DHMZ
 }
 
 async function refreshRadar(apply = true) {

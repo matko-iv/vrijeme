@@ -216,4 +216,71 @@ const vNext = context.buildPageVerdict(data, liveDryAfternoon, Date.parse('2026-
 assert.equal(vNext.hours[0].datetime, '2026-12-31T13:00:00', 'after 13:00 rollover, 12:00 is dropped');
 assert.equal(vNext.current.datetime, '2026-12-31T13:00:00', 'hero card advances to 13:00');
 
+// 8. Hero card vs SKALA NOWCAST status line must NEVER contradict each other:
+// 8a. Exact 17:19 CET live bug: SKALA says RAIN_NOW with pt=0.12 at lead 10 + IBUDVA5 has
+//     0.26 mm in 10 min / 0.77 mm in 20 min / 0.51 mm this hour -> hero MUST say rain (not Oblačno)
+//     and keep the measured 0.5 mm!
+const NOW_1719 = Date.parse('2026-12-31T16:19:00Z');
+const live1719 = {
+    nowcast: {
+        ok: true, base_epoch_ms: Date.parse('2026-12-31T16:05:00Z'),
+        now: { point_mmh: 0.86, disc_max_mmh: 7.49, raining: true },
+        verdict: { state: 'RAIN_NOW', line_sr: 'kiša nad Budvom — slaba kiša, do ~0.9 mm/h u narednih 80 min' },
+        series: [
+            { lead_min: 5, point_mmh: 0.40, disc_max_mmh: 3.11 },
+            { lead_min: 10, point_mmh: 0.12, disc_max_mmh: 1.16 },
+            { lead_min: 20, point_mmh: 0.0, disc_max_mmh: 0.61 },
+            { lead_min: 45, point_mmh: 0.35, disc_max_mmh: 3.0 },
+        ],
+        hourly_mm: [
+            { hour: '2026-12-31T16:00:00Z', mm: 0.18, covered_min: 55, peak_point_mmh: 0.89, peak_disc_mmh: 4.83 },
+        ],
+    },
+    radar: null, coastNet: null,
+    station: {
+        epoch: Math.floor(NOW_1719 / 1000) - 240,
+        local_time: '2026-12-31T17:15:00',
+        temperature_2m: 13.6, relative_humidity_2m: 95, wind_speed_10m: 1.8, pressure_msl: 1015,
+        rain_mm: { last_10min: 0.26, last_20min: 0.77, last_60min: 1.78, last_180min: 3.05, this_hour: 0.51 },
+    },
+};
+const v1719 = context.buildPageVerdict(data, live1719, NOW_1719);
+assert.equal(v1719.current.isRain, true, '17:19 CET: hero shows rain (not Oblačno) while RAIN_NOW + gauge 0.51 mm');
+assert.equal(v1719.current.precipitation, 0.51, '17:19 CET: hero & strip preserve measured 0.51 mm');
+assert.ok(v1719.statusLine && v1719.statusLine.html.includes('kiša nad Budvom'), '17:19 CET: status line agrees with hero');
+
+// 8b. Same RAIN_NOW JSON 10 min later (age 24 min) when series pt=0 and gauge is dry ->
+//     hero is Oblačno AND statusLine must NOT parrot stale "kiša nad Budvom"!
+const NOW_1729 = Date.parse('2026-12-31T16:29:00Z');
+const live1729Dry = {
+    ...live1719,
+    station: {
+        ...live1719.station,
+        epoch: Math.floor(NOW_1729 / 1000) - 120,
+        local_time: '2026-12-31T17:27:00',
+        rain_mm: { last_10min: 0, last_20min: 0, last_60min: 0, last_180min: 0, this_hour: 0 },
+    },
+};
+const v1729 = context.buildPageVerdict(data, live1729Dry, NOW_1729);
+assert.equal(v1729.current.isRain, false, '17:29 CET: dry when pt=0 and gauge=0');
+assert.ok(v1729.statusLine && v1729.statusLine.html.includes('trenutno bez kiše'),
+          '17:29 CET: statusLine flips to trenutno bez kiše instead of stale RAIN_NOW: ' + (v1729.statusLine && v1729.statusLine.html));
+assert.ok(v1729.statusLine.html.includes('nova kiša za ~'), '17:29 CET: notes upcoming wave at lead 45');
+
+// 8c. Gauge raining right now while DGMR says NO_RAIN -> statusLine agrees with hero (raining!)
+const liveGaugeOnly = {
+    ...live1719,
+    nowcast: {
+        ok: true, base_epoch_ms: Date.parse('2026-12-31T16:05:00Z'),
+        now: { point_mmh: 0, disc_max_mmh: 0, raining: false },
+        verdict: { state: 'NO_RAIN', line_sr: 'nema kiše nad Budvom' },
+        series: [{ lead_min: 10, point_mmh: 0, disc_max_mmh: 0 }],
+        hourly_mm: [{ hour: '2026-12-31T16:00:00Z', mm: 0, covered_min: 55, peak_point_mmh: 0, peak_disc_mmh: 0 }],
+    },
+};
+const vGauge = context.buildPageVerdict(data, liveGaugeOnly, NOW_1719);
+assert.equal(vGauge.current.isRain, true, 'gauge raining overrides NO_RAIN on hero');
+assert.ok(vGauge.statusLine && vGauge.statusLine.html.includes('pada kiša'),
+          'statusLine agrees with gauge instead of saying nema kiše: ' + (vGauge.statusLine && vGauge.statusLine.html));
+
 console.log('Unified page verdict: all tests passed.');
